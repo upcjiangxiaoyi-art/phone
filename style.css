@@ -332,6 +332,256 @@ img.stphone-zoom {
     padding: 0.15em 0.7em;
 }
 
+/* 转账 / 红包 / 音乐 / 链接卡片。颜色走变量，皮肤里可以改 --stphone-transfer-bg 等 */
+.stphone {
+    --stphone-transfer-bg: #f79c46;
+    --stphone-transfer-text: #ffffff;
+    --stphone-redpacket-bg: #e2574c;
+    --stphone-redpacket-text: #ffe8c2;
+}
+
+.stphone .stphone-card {
+    width: 15em;
+    max-width: 100%;
+    padding: 0;
+    overflow: hidden;
+    white-space: normal;
+}
+
+.stphone .stphone-card--music,
+.stphone .stphone-card--link {
+    border: 1px solid var(--stphone-border);
+    background: var(--stphone-in-bg);
+    color: var(--stphone-in-text);
+}
+
+.stphone .stphone-card--transfer {
+    background: var(--stphone-transfer-bg);
+    color: var(--stphone-transfer-text);
+}
+
+.stphone .stphone-card--redpacket {
+    background: var(--stphone-redpacket-bg);
+    color: var(--stphone-redpacket-text);
+}
+
+.stphone .stphone-card--done {
+    opacity: 0.62;
+}
+
+.stphone-card[data-card-act] {
+    cursor: pointer;
+}
+
+.stphone-card-main {
+    display: flex;
+    gap: 0.6em;
+    align-items: center;
+    padding: 0.6em 0.7em;
+}
+
+.stphone-card-icon {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 2.2em;
+    height: 2.2em;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.22);
+    font-size: 1.1em;
+    font-weight: bold;
+    line-height: 1;
+}
+
+.stphone-card--music .stphone-card-icon,
+.stphone-card--link .stphone-card-icon {
+    background: var(--stphone-bg);
+    color: var(--stphone-accent);
+}
+
+.stphone-card-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.stphone-card-title {
+    overflow: hidden;
+    font-weight: bold;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+}
+
+.stphone-card-sub {
+    overflow: hidden;
+    font-size: 0.85em;
+    opacity: 0.9;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stphone-card-actions {
+    display: flex;
+    gap: 0.5em;
+    padding: 0 0.7em 0.55em;
+}
+
+.stphone .stphone-card-btn {
+    flex: 1 1 0;
+    margin: 0;
+    padding: 0.25em 0;
+    border: 0;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.92);
+    color: #a35a12;
+    font: inherit;
+    font-size: 0.9em;
+    cursor: pointer;
+}
+
+.stphone .stphone-card-btn--return {
+    background: rgba(255, 255, 255, 0.28);
+    color: inherit;
+}
+
+.stphone-card-foot {
+    padding: 0.22em 0.7em;
+    border-top: 1px solid rgba(255, 255, 255, 0.25);
+    font-size: 0.72em;
+    opacity: 0.85;
+}
+
+.stphone-card--music .stphone-card-foot,
+.stphone-card--link .stphone-card-foot {
+    border-top-color: var(--stphone-border);
+    color: var(--stphone-muted);
+    opacity: 1;
+}
+
+/* 输入框旁边的「＋」和它展开的那一条 */
+.stphone .stphone-plus {
+    flex: 0 0 auto;
+    width: 2.2em;
+    height: 2.2em;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--stphone-border);
+    border-radius: 50%;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-text);
+    font: inherit;
+    font-size: 1em;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.stphone-tray {
+    padding: 0.5em 0.6em;
+    border-top: 1px solid var(--stphone-border);
+    background: var(--stphone-head-bg);
+}
+
+.stphone-tray[hidden] {
+    display: none;
+}
+
+.stphone-tray-menu {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.4em;
+}
+
+.stphone .stphone-tray-chip {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2em;
+    align-items: center;
+    margin: 0;
+    padding: 0.45em 0.2em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 8px;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-text);
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+}
+
+.stphone-tray-icon {
+    font-size: 1.2em;
+    line-height: 1.2;
+}
+
+.stphone-tray-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4em;
+}
+
+.stphone-tray-title {
+    font-size: 0.85em;
+    font-weight: bold;
+}
+
+.stphone .stphone-field {
+    box-sizing: border-box;
+    width: 100%;
+    height: auto;
+    margin: 0;
+    padding: 0.4em 0.6em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 8px;
+    outline: none;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-text);
+    font: inherit;
+    text-shadow: none;
+}
+
+.stphone .stphone-field:focus {
+    border-color: var(--stphone-accent);
+}
+
+.stphone .stphone-field::placeholder {
+    color: var(--stphone-muted);
+    opacity: 0.8;
+}
+
+.stphone-tray-error {
+    color: var(--stphone-danger);
+    font-size: 0.8em;
+}
+
+.stphone-tray-error:empty {
+    display: none;
+}
+
+.stphone-tray-buttons {
+    display: flex;
+    gap: 0.5em;
+    justify-content: flex-end;
+}
+
+.stphone .stphone-tray-ok,
+.stphone .stphone-tray-back {
+    margin: 0;
+    padding: 0.3em 0.9em;
+    border: 0;
+    border-radius: 8px;
+    background: var(--stphone-accent);
+    color: var(--stphone-accent-text);
+    font: inherit;
+    cursor: pointer;
+}
+
+.stphone .stphone-tray-back {
+    border: 1px solid var(--stphone-border);
+    background: transparent;
+    color: var(--stphone-text);
+}
+
 .stphone-hint {
     padding: 0 0.8em 0.45em;
     background: var(--stphone-head-bg);

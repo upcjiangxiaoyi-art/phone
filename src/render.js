@@ -1,6 +1,6 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
-import { findPhoneBlocks, isLocalImageUrl, isMine, isUserOwner, parseLines, replaceBlocks } from './parser.js';
+import { DEFAULT_GREETING, findPhoneBlocks, formatCard, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks } from './parser.js';
 import { getContext, getSettings } from './settings.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
@@ -26,7 +26,7 @@ export function resetFloorState(message) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {} };
+let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -100,10 +100,64 @@ function imageBubble(line, { st, pool, canGenerate }) {
     return box;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images }) {
+const CARD_ICONS = { transfer: '¥', redpacket: '🧧', music: '♪', link: '🔗' };
+
+/**
+ * 转账 / 红包 / 音乐 / 链接的卡片气泡。
+ * 对方发来、还没处理的转账和红包，在能回复的面板里可以点：转账有「收款」「退还」，红包点一下拆开。
+ * @param {object} line
+ * @param {{mine: boolean, app: string, index: number, actionable: boolean}} opts index 是这条在 parseLines 里的序号
+ */
+function cardBubble(line, { mine, app, index, actionable }) {
+    const { kind, amount, title, note, state } = line.card;
+    const box = el('div', `stphone-bubble stphone-card stphone-card--${kind}`);
+    if (state) box.classList.add('stphone-card--done');
+    const wechat = /微信|wechat/i.test(app);
+    let head = title;
+    let sub = note;
+    let foot = kind === 'music' ? '音乐' : '链接';
+    const canAct = actionable && !mine && !state;
+    if (kind === 'transfer') {
+        head = amount ? `¥${amount}` : title;
+        sub = note || (mine ? '你发起了一笔转账' : '转账给你');
+        const status = state ? (mine && state === '已收款' ? '已被接收' : mine ? '已被退还' : state) : (mine ? '待对方收款' : '待收款');
+        foot = `${wechat ? '微信转账' : '转账'} · ${status}`;
+    } else if (kind === 'redpacket') {
+        head = note || DEFAULT_GREETING;
+        // 对方的红包拆开前不知道多少钱
+        if (state) sub = `${mine ? '已被领取' : '已领取'}${amount ? ` · ¥${amount}` : ''}`;
+        else if (mine) sub = amount ? `¥${amount} · 待领取` : '待领取';
+        else sub = canAct ? '点一下拆开' : '未领取';
+        foot = wechat ? '微信红包' : '红包';
+    }
+    const main = el('div', 'stphone-card-main');
+    const text = el('div', 'stphone-card-text');
+    text.append(el('div', 'stphone-card-title', head));
+    if (sub) text.append(el('div', 'stphone-card-sub', sub));
+    main.append(el('div', 'stphone-card-icon', CARD_ICONS[kind]), text);
+    box.append(main);
+    if (canAct && kind === 'transfer') {
+        const actions = el('div', 'stphone-card-actions');
+        for (const [act, label] of [['accept', '收款'], ['return', '退还']]) {
+            const btn = el('button', `stphone-card-btn stphone-card-btn--${act}`, label);
+            btn.type = 'button';
+            btn.dataset.cardAct = act;
+            btn.dataset.cardLine = String(index);
+            actions.append(btn);
+        }
+        box.append(actions);
+    } else if (canAct && kind === 'redpacket') {
+        box.dataset.cardAct = 'open';
+        box.dataset.cardLine = String(index);
+    }
+    box.append(el('div', 'stphone-card-foot', foot));
+    return box;
+}
+
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false }) {
     const frag = document.createDocumentFragment();
     let shown = lastShown;
-    for (const line of lines) {
+    for (const [index, line] of lines.entries()) {
         if (line.type === 'note') {
             frag.append(el('div', 'stphone-note', line.text));
             continue;
@@ -118,7 +172,10 @@ function buildRows(lines, block, userName, { showNames, lastShown, images }) {
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
         if (!mine && showNames) wrap.append(el('div', 'stphone-name', line.sender));
-        const bubble = line.image ? imageBubble(line, images ?? {}) : el('div', 'stphone-bubble', line.text);
+        let bubble;
+        if (line.image) bubble = imageBubble(line, images ?? {});
+        else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index, actionable });
+        else bubble = el('div', 'stphone-bubble', line.text);
         if (line.time && !line.image) bubble.title = line.time;
         wrap.append(bubble);
         row.append(wrap);
@@ -148,7 +205,9 @@ function paintPanel(root, mesId, message, block) {
     // 已经加载过的图片节点留着复用，重画时不闪
     const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images });
+    // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
+    const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
@@ -234,6 +293,101 @@ function sendOnEnter() {
     return typeof fn === 'function' ? !!fn() : !window.matchMedia('(pointer: coarse)').matches;
 }
 
+// 输入框旁边的「＋」：发转账、红包、音乐、链接。每种两个格子，第二个可以不填。
+const COMPOSE = [
+    { kind: 'transfer', label: '转账', icon: '¥', first: '金额', second: '备注（可不写）', money: true },
+    { kind: 'redpacket', label: '红包', icon: '🧧', first: '金额', second: '祝福语（可不写）', money: true },
+    { kind: 'music', label: '音乐', icon: '♪', first: '歌名', second: '歌手（可不写）' },
+    { kind: 'link', label: '链接', icon: '🔗', first: '标题', second: '一句话说明（可不写）' },
+];
+
+/**
+ * @param {(text: string) => boolean} send 把一条卡片消息发出去；这会儿发不了返回 false
+ * @returns {{tray: HTMLElement, toggle: () => void}}
+ */
+function buildTray(send) {
+    const tray = el('div', 'stphone-tray');
+    tray.hidden = true;
+    const menu = () => {
+        const row = el('div', 'stphone-tray-menu');
+        for (const item of COMPOSE) {
+            const chip = el('button', 'stphone-tray-chip');
+            chip.type = 'button';
+            chip.append(el('span', 'stphone-tray-icon', item.icon), el('span', '', item.label));
+            chip.addEventListener('click', () => form(item));
+            row.append(chip);
+        }
+        tray.replaceChildren(row);
+    };
+    const form = (item) => {
+        const box = el('div', 'stphone-tray-form');
+        const a = el('input', 'stphone-field');
+        const b = el('input', 'stphone-field');
+        for (const input of [a, b]) {
+            input.type = 'text';
+            input.autocomplete = 'off';
+        }
+        a.placeholder = item.first;
+        b.placeholder = item.second;
+        if (item.money) a.inputMode = 'decimal';
+        const error = el('div', 'stphone-tray-error');
+        const ok = el('button', 'stphone-tray-ok', `发${item.label}`);
+        const back = el('button', 'stphone-tray-back', '取消');
+        ok.type = 'button';
+        back.type = 'button';
+        const submit = () => {
+            const first = a.value.trim();
+            const second = b.value.trim();
+            const amount = item.money ? parseAmount(first) : '';
+            if (item.money && !amount) {
+                error.textContent = '金额要填一个大于 0 的数字';
+                a.focus();
+                return;
+            }
+            if (!item.money && !first) {
+                error.textContent = `${item.first}不能空着`;
+                a.focus();
+                return;
+            }
+            const text = formatCard({ kind: item.kind, amount, title: item.money ? '' : first, note: second, state: '' });
+            if (send(text)) close();
+            else error.textContent = '对方正在回消息，等一下再发';
+        };
+        ok.addEventListener('click', submit);
+        back.addEventListener('click', menu);
+        for (const input of [a, b]) {
+            // 改了内容就把上一次的提示收掉
+            input.addEventListener('input', () => {
+                error.textContent = '';
+            });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.isComposing) {
+                    e.preventDefault();
+                    submit();
+                }
+            });
+        }
+        const buttons = el('div', 'stphone-tray-buttons');
+        buttons.append(back, ok);
+        box.append(el('div', 'stphone-tray-title', `${item.icon} ${item.label}`), a, b, error, buttons);
+        tray.replaceChildren(box);
+        a.focus();
+    };
+    const close = () => {
+        tray.hidden = true;
+        tray.replaceChildren();
+    };
+    const toggle = () => {
+        if (tray.hidden) {
+            menu();
+            tray.hidden = false;
+        } else {
+            close();
+        }
+    };
+    return { tray, toggle };
+}
+
 function buildPanel(mesId, message, block) {
     const ctx = getContext();
     const st = blockState(message, block.index);
@@ -264,8 +418,17 @@ function buildPanel(mesId, message, block) {
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
         const send = el('button', 'stphone-send', '发送');
         send.type = 'button';
-        foot.append(host, send);
-        root.append(foot, el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
+        const { tray, toggle } = buildTray((text) => {
+            if (blockState(message, block.index).pending) return false;
+            handlers.onSend(message, block.index, text);
+            return true;
+        });
+        const plus = el('button', 'stphone-plus', '＋');
+        plus.type = 'button';
+        plus.title = '转账、红包、音乐、链接';
+        plus.addEventListener('click', toggle);
+        foot.append(plus, host, send);
+        root.append(tray, foot, el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
 
         const submit = () => {
             if (blockState(message, block.index).pending) return;
@@ -301,6 +464,8 @@ function buildPanel(mesId, message, block) {
         if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
         const img = e.target.closest('.stphone-photo img');
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
+        const act = e.target.closest('[data-card-act]');
+        if (act) handlers.onCard(message, block.index, Number(act.dataset.cardLine), act.dataset.cardAct);
     });
     for (const type of ['keydown', 'keyup', 'keypress']) {
         root.addEventListener(type, (e) => e.stopPropagation());
@@ -407,7 +572,15 @@ export function restoreAll() {
 function freezePanel(root) {
     root.classList.add('stphone--frozen');
     root.querySelector('.stphone-foot')?.remove();
+    root.querySelector('.stphone-tray')?.remove();
     root.querySelector('.stphone-hint')?.remove();
+    // 旧楼的转账和红包不能再点了
+    root.querySelectorAll('.stphone-card-actions').forEach((node) => node.remove());
+    root.querySelectorAll('[data-card-act]').forEach((node) => {
+        delete node.dataset.cardAct;
+        const sub = node.querySelector('.stphone-card-sub');
+        if (sub?.textContent === '点一下拆开') sub.textContent = '未领取';
+    });
     root.querySelector('.stphone-badge').textContent = '旧楼 · 只读';
 }
 

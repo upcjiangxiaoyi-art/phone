@@ -47,6 +47,7 @@ export const defaults = Object.freeze({
     atelierQuality: '',
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
     imageRule: DEFAULT_IMAGE_RULE,
+    cardsEnabled: true, // 回短信的模型可以发转账、红包、音乐、链接卡片，也能收 / 退 user 发的
 });
 
 export function getContext() {
@@ -162,6 +163,7 @@ const HTML = `
       <label>带上最近几楼正文<input class="text_pole" type="number" min="0" max="50" step="1" data-k="recentFloors"></label>
       <label class="checkbox_label"><input type="checkbox" data-k="includeCard"><span>带上角色卡和 user 设定</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="includeWorldInfo"><span>带上世界书（按最近正文触发）</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="cardsEnabled"><span>对方可以发转账、红包、音乐、链接，也会收下或退还你发的</span></label>
       <label>插件预设（可用 {{app}} {{contact}} 和酒馆宏）
         <textarea class="text_pole textarea_compact" rows="8" data-k="preset"></textarea>
       </label>

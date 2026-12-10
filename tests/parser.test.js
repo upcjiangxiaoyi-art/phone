@@ -179,3 +179,103 @@ test('模型回复里的图片消息只留描述', () => {
     assert.deepEqual(lines.map(formatLine), ['[23:01] A：[图片：车窗上的雨]', '[23:01] A：[图片：一杯热茶]']);
     assert.deepEqual(lines.map((l) => l.image), [{ desc: '车窗上的雨', url: '' }, { desc: '一杯热茶', url: '' }]);
 });
+
+// ---------- 卡片消息：转账 / 红包 / 音乐 / 链接 ----------
+const cards = await import('../src/parser.js');
+
+test('卡片：四种写法都认，字段各归各位', () => {
+    assert.deepEqual(cards.parseCard('[转账：520｜生日快乐]'), { kind: 'transfer', amount: '520.00', title: '', note: '生日快乐', state: '' });
+    assert.deepEqual(cards.parseCard('【转账:¥1,314.5元】'), { kind: 'transfer', amount: '1314.50', title: '', note: '', state: '' });
+    assert.deepEqual(cards.parseCard('[红包：新年快乐｜88.88]'), { kind: 'redpacket', amount: '88.88', title: '', note: '新年快乐', state: '' });
+    assert.deepEqual(cards.parseCard('[红包：恭喜发财]'), { kind: 'redpacket', amount: '', title: '', note: '恭喜发财', state: '' });
+    assert.deepEqual(cards.parseCard('[音乐：晴天｜周杰伦]'), { kind: 'music', amount: '', title: '晴天', note: '周杰伦', state: '' });
+    assert.deepEqual(cards.parseCard('[音乐：晴天 - 周杰伦]'), { kind: 'music', amount: '', title: '晴天', note: '周杰伦', state: '' });
+    assert.deepEqual(cards.parseCard('[链接：今晚的月亮有多圆|天文馆公众号]'), { kind: 'link', amount: '', title: '今晚的月亮有多圆', note: '天文馆公众号', state: '' });
+});
+
+test('卡片：模型把金额和备注写反了也认；认不出数字的金额原样显示', () => {
+    assert.deepEqual(cards.parseCard('[转账：买奶茶｜30]'), { kind: 'transfer', amount: '30.00', title: '', note: '买奶茶', state: '' });
+    assert.deepEqual(cards.parseCard('[红包：66｜六六大顺]'), { kind: 'redpacket', amount: '66.00', title: '', note: '六六大顺', state: '' });
+    assert.deepEqual(cards.parseCard('[红包：200]'), { kind: 'redpacket', amount: '200.00', title: '', note: '', state: '' });
+    assert.deepEqual(cards.parseCard('[转账：五百块｜拿去花]'), { kind: 'transfer', amount: '', title: '五百块', note: '拿去花', state: '' });
+});
+
+test('卡片：不是整条消息、内容是空的、别的方括号都不算', () => {
+    assert.equal(cards.parseCard('给你[转账：520]'), null);
+    assert.equal(cards.parseCard('[转账：]'), null);
+    assert.equal(cards.parseCard('[转账：｜已收款]'), null);
+    assert.equal(cards.parseCard('[语音：你好]'), null);
+    assert.equal(cards.parseCard('[图片：一只猫]'), null);
+    assert.equal(parseLines('[23:01] A：[图片：一只猫]')[0].card, undefined);
+    assert.equal(parseLines('[23:01] A：[转账：520]')[0].card.amount, '520.00');
+});
+
+test('卡片：处理结果写在最后一个字段，写回去再读一样', () => {
+    assert.deepEqual(cards.parseCard('[转账：520.00｜生日快乐｜已收款]'), { kind: 'transfer', amount: '520.00', title: '', note: '生日快乐', state: '已收款' });
+    assert.deepEqual(cards.parseCard('[转账：520｜已退回]'), { kind: 'transfer', amount: '520.00', title: '', note: '', state: '已退还' });
+    assert.deepEqual(cards.parseCard('[红包：恭喜发财｜88｜已领取]'), { kind: 'redpacket', amount: '88.00', title: '', note: '恭喜发财', state: '已领取' });
+    // 音乐和链接没有状态，最后一个字段就是普通内容
+    assert.equal(cards.parseCard('[音乐：已领取｜已领取]').note, '已领取');
+    for (const text of ['[转账：520.00｜生日快乐｜已收款]', '[转账：520.00｜已退还]', '[转账：五百块｜拿去花]', '[红包：恭喜发财，大吉大利｜88.00｜已领取]', '[红包：新年快乐]', '[音乐：晴天｜周杰伦]', '[链接：标题｜说明]']) {
+        assert.equal(cards.formatCard(cards.parseCard(text)), text);
+    }
+    assert.equal(cards.formatCard({ kind: 'redpacket', amount: '8.00', note: '', state: '' }), '[红包：恭喜发财，大吉大利｜8.00]');
+    assert.equal(cards.formatCard({ kind: 'link', title: '标]题｜a|b', note: '说\n明', state: '' }), '[链接：标 题 a b｜说 明]');
+    assert.equal(cards.formatCard({ kind: 'transfer', amount: '1.00', note: '', state: '已领取' }), '[转账：1.00]', '对不上这种卡片的状态不写');
+});
+
+test('卡片：金额只认正数', () => {
+    assert.equal(cards.parseAmount('520'), '520.00');
+    assert.equal(cards.parseAmount('￥ 0.5'), '0.50');
+    assert.equal(cards.parseAmount('0'), '');
+    assert.equal(cards.parseAmount('-5'), '');
+    assert.equal(cards.parseAmount('一百'), '');
+    assert.equal(cards.parseAmount(''), '');
+});
+
+test('点收款 / 退还 / 开红包：只改那一条，别的行不动', () => {
+    const text = '前文\n<phone app="微信" owner="user" contact="A">\n[23:00] A：给你\n\n[23:01] A：[转账：520｜生日快乐]\n[23:02] A：[红包：恭喜发财｜88]\n[23:03] A：[音乐：晴天｜周杰伦]\n</phone>\n后文';
+    const accepted = cards.setCardState(text, 0, 1, '已收款');
+    assert.equal(accepted, text.replace('[转账：520｜生日快乐]', '[转账：520.00｜生日快乐｜已收款]'));
+    assert.equal(cards.setCardState(text, 0, 1, '已退还'), text.replace('[转账：520｜生日快乐]', '[转账：520.00｜生日快乐｜已退还]'));
+    assert.equal(cards.setCardState(text, 0, 2, '已领取'), text.replace('[红包：恭喜发财｜88]', '[红包：恭喜发财｜88.00｜已领取]'));
+    assert.equal(cards.setCardState(accepted, 0, 1, '已退还'), null, '处理过的不能再改');
+    assert.equal(cards.setCardState(text, 0, 1, '已领取'), null, '转账不能"领取"');
+    assert.equal(cards.setCardState(text, 0, 2, '已退还'), null, '红包不能退');
+    assert.equal(cards.setCardState(text, 0, 0, '已收款'), null, '普通消息');
+    assert.equal(cards.setCardState(text, 0, 3, '已收款'), null, '音乐没有状态');
+    assert.equal(cards.setCardState(text, 0, 9, '已收款'), null);
+    assert.equal(cards.setCardState(text, 3, 1, '已收款'), null);
+});
+
+test('对方处理我发的转账 / 红包：找我发的最近一条没处理的', () => {
+    const mine = (l) => l.sender === '我';
+    const text = '<phone app="微信" owner="user" contact="A">\n[23:00] 我：[转账：100｜第一笔｜已收款]\n[23:01] A：[转账：5｜对方发的]\n[23:02] 我：[转账：200｜第二笔]\n[23:03] 我：[红包：拿去｜66]\n</phone>';
+    assert.match(cards.settleMine(text, 0, 'accept', mine), /\[转账：200\.00｜第二笔｜已收款\]/);
+    assert.match(cards.settleMine(text, 0, 'return', mine), /\[转账：200\.00｜第二笔｜已退还\]/);
+    assert.match(cards.settleMine(text, 0, 'open', mine), /\[红包：拿去｜66\.00｜已领取\]/);
+    assert.doesNotMatch(cards.settleMine(text, 0, 'accept', mine), /对方发的｜已收款/, '对方自己发的不动');
+    // 只有红包没处理时，写成"收款"也算领了；只有转账时写"领取"也算收了；红包不能退
+    const onlyPacket = '<phone app="微信" owner="user" contact="A">\n我：[红包：拿去｜66]\n</phone>';
+    assert.match(cards.settleMine(onlyPacket, 0, 'accept', mine), /｜已领取\]/);
+    assert.equal(cards.settleMine(onlyPacket, 0, 'return', mine), null);
+    const onlyTransfer = '<phone app="微信" owner="user" contact="A">\n我：[转账：9]\n</phone>';
+    assert.match(cards.settleMine(onlyTransfer, 0, 'open', mine), /\[转账：9\.00｜已收款\]/);
+    assert.equal(cards.settleMine('<phone app="微信" contact="A">\nA：在\n</phone>', 0, 'accept', mine), null);
+});
+
+test('模型回复：卡片照常算消息，[收款] 这类指令不算消息，自己写的"已收款"不认', () => {
+    assert.equal(cards.parseAction('[收款]'), 'accept');
+    assert.equal(cards.parseAction('【已收款】'), 'accept');
+    assert.equal(cards.parseAction('[退还]'), 'return');
+    assert.equal(cards.parseAction('[已退回]'), 'return');
+    assert.equal(cards.parseAction('[领取]'), 'open');
+    assert.equal(cards.parseAction('[收下红包]'), 'open');
+    assert.equal(cards.parseAction('收款'), '');
+    assert.equal(cards.parseAction('[收款] 谢谢'), '');
+    const { lines, actions } = parseReply('[收款]\n[23:01] A：谢谢老板\n[23:01] A：[转账：¥52｜回礼｜已收款]\nA：[领取]\n[23:02] A：[音乐：晴天 - 周杰伦]', { contact: 'A', threadLines: parseLines('[23:00] 我：[转账：100]') });
+    assert.deepEqual(actions, ['accept', 'open']);
+    assert.deepEqual(lines.map(formatLine), ['[23:01] A：谢谢老板', '[23:01] A：[转账：52.00｜回礼]', '[23:02] A：[音乐：晴天｜周杰伦]']);
+    assert.equal(lines[1].card.state, '');
+    assert.equal(lines[2].card.kind, 'music');
+});

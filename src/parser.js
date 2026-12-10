@@ -10,6 +10,18 @@ const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 const IMAGE_RE = /^[[【]\s*(?:图片|照片|image)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
 const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
 
+// 卡片消息：转账 / 红包 / 音乐 / 链接。整条消息只写一个方括号，字段用 ｜ 隔开，处理结果接在最后一个字段。
+const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享)\s*[:：]\s*([^\]】]*?)\s*[\]】]$/;
+const CARD_KINDS = { 转账: 'transfer', 红包: 'redpacket', 音乐: 'music', 歌曲: 'music', 链接: 'link', 分享: 'link' };
+const CARD_LABELS = { transfer: '转账', redpacket: '红包', music: '音乐', link: '链接' };
+const CARD_STATES = {
+    transfer: { 已收款: '已收款', 已接收: '已收款', 已被接收: '已收款', 已退还: '已退还', 已退回: '已退还', 已被退还: '已退还' },
+    redpacket: { 已领取: '已领取', 已被领取: '已领取', 已领: '已领取', 已拆开: '已领取' },
+};
+export const DEFAULT_GREETING = '恭喜发财，大吉大利';
+// 对方处理"我"发的转账 / 红包：回复里单独一行 [收款] [退还] [领取]
+const ACTION_RE = /^[[【]\s*(已?收款|收下转账|已?退还|已?退回|已?领取|领取红包|收下红包)\s*[\]】]$/;
+
 function pad2(n) {
     return String(n).padStart(2, '0');
 }
@@ -77,9 +89,73 @@ export function stripImageUrls(text) {
     return String(text ?? '').replace(IMAGE_URL_RE, '$1');
 }
 
+/** "520"、"¥520.5"、"520元" -> "520.00"；不是数字返回空串。 */
+export function parseAmount(text) {
+    const s = String(text ?? '').replace(/[¥￥$,，\s]/g, '').replace(/(元|块钱?|rmb|cny)$/i, '');
+    if (!/^\d+(\.\d+)?$/.test(s)) return '';
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 && n < 1e12 ? n.toFixed(2) : '';
+}
+
+/**
+ * 卡片消息：[转账：金额｜备注] [红包：祝福语｜金额] [音乐：歌名｜歌手] [链接：标题｜说明]。
+ * 处理过的转账 / 红包在最后多一个字段：｜已收款、｜已退还、｜已领取。
+ * @returns {{kind: 'transfer'|'redpacket'|'music'|'link', amount: string, title: string, note: string, state: string} | null}
+ *   amount 是两位小数的金额（认不出数字时为空）；title 是歌名 / 链接标题 / 认不出数字的金额原文；note 是备注、祝福语、歌手或说明。
+ */
+export function parseCard(text) {
+    const m = String(text ?? '').trim().match(CARD_RE);
+    if (!m) return null;
+    const kind = CARD_KINDS[m[1]];
+    const fields = m[2].split(/[｜|]/).map((f) => f.trim());
+    let state = '';
+    const states = CARD_STATES[kind];
+    if (states && fields.length > 1 && states[fields.at(-1)]) state = states[fields.pop()];
+    const rest = fields.filter(Boolean);
+    if (!rest.length) return null;
+    if (kind === 'transfer' || kind === 'redpacket') {
+        // 转账金额在前，红包金额在后；模型写反了也认
+        const order = kind === 'transfer' ? rest.map((_, i) => i) : rest.map((_, i) => i).reverse();
+        const at = order.find((i) => parseAmount(rest[i]));
+        const amount = at === undefined ? '' : parseAmount(rest[at]);
+        const others = rest.filter((_, i) => i !== at);
+        if (kind === 'transfer' && !amount) return { kind, amount: '', title: others[0], note: others.slice(1).join(' '), state };
+        return { kind, amount, title: '', note: others.join(' '), state };
+    }
+    if (kind === 'music' && rest.length === 1) {
+        // "晴天 - 周杰伦" 这种写法
+        const parts = rest[0].split(/\s+[-–—]\s+/);
+        if (parts.length === 2) return { kind, amount: '', title: parts[0].trim(), note: parts[1].trim(), state: '' };
+    }
+    return { kind, amount: '', title: rest[0], note: rest.slice(1).join(' '), state: '' };
+}
+
+export function formatCard(card) {
+    const clean = (v) => String(v ?? '').replace(/[\]】｜|\r\n]+/g, ' ').trim();
+    const note = clean(card.note);
+    let fields;
+    if (card.kind === 'transfer') fields = [card.amount || clean(card.title), note];
+    else if (card.kind === 'redpacket') fields = [note || DEFAULT_GREETING, card.amount];
+    else fields = [clean(card.title), note];
+    const state = CARD_STATES[card.kind]?.[card.state] ?? '';
+    return `[${CARD_LABELS[card.kind]}：${[...fields, state].filter(Boolean).join('｜')}]`;
+}
+
+/** 回复里的处理指令：[收款] -> accept，[退还] -> return，[领取] -> open；不是就返回空串。 */
+export function parseAction(text) {
+    const m = String(text ?? '').trim().match(ACTION_RE);
+    if (!m) return '';
+    if (/退/.test(m[1])) return 'return';
+    return /领|红包/.test(m[1]) ? 'open' : 'accept';
+}
+
 function withImage(line) {
     const image = parseImage(line.text);
     if (image) line.image = image;
+    else {
+        const card = parseCard(line.text);
+        if (card) line.card = card;
+    }
     return line;
 }
 
@@ -149,6 +225,51 @@ export function setImageUrl(text, blockIndex, desc, url) {
 }
 
 /**
+ * 给第 blockIndex 个块里第 lineIndex 条消息（parseLines 的序号）的转账 / 红包记上处理结果。
+ * 那条不是卡片、已经处理过、或者状态对不上这种卡片时返回 null。
+ */
+export function setCardState(text, blockIndex, lineIndex, state) {
+    const src = String(text ?? '');
+    const block = findPhoneBlocks(src)[blockIndex];
+    if (!block) return null;
+    const rows = block.body.split('\n');
+    let seen = -1;
+    for (let i = 0; i < rows.length; i++) {
+        const line = parseLine(rows[i]);
+        if (!line) continue;
+        seen++;
+        if (seen !== lineIndex) continue;
+        if (!line.card || line.card.state || CARD_STATES[line.card.kind]?.[state] !== state) return null;
+        rows[i] = formatLine({ ...line, text: formatCard({ ...line.card, state }) });
+        return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
+    }
+    return null;
+}
+
+/**
+ * 对方处理了"我"发的转账 / 红包：找这个块里我发的、最近一条还没处理的，记上结果。
+ * 收款 / 退还先找转账，领取先找红包；找不到对应的就用另一种（模型常把"收红包"也写成收款）。
+ * @param {'accept'|'return'|'open'} action
+ * @param {(line: object) => boolean} mine 这条是不是"我"发的
+ * @returns {string | null} 新的正文；没有可处理的返回 null
+ */
+export function settleMine(text, blockIndex, action, mine) {
+    const block = findPhoneBlocks(text)[blockIndex];
+    if (!block) return null;
+    const lines = parseLines(block.body);
+    const pending = (kind) => lines.findLastIndex((l) => l.card?.kind === kind && !l.card.state && mine(l));
+    const stateOf = { transfer: action === 'return' ? '已退还' : '已收款', redpacket: '已领取' };
+    const kinds = action === 'open' ? ['redpacket', 'transfer'] : ['transfer', 'redpacket'];
+    for (const kind of kinds) {
+        // 红包不能退
+        if (kind === 'redpacket' && action === 'return') continue;
+        const at = pending(kind);
+        if (at >= 0) return setCardState(text, blockIndex, at, stateOf[kind]);
+    }
+    return null;
+}
+
+/**
  * 编辑后块的序号可能变了：优先按原序号找，对不上就按 app + contact 找。
  */
 export function locateBlock(text, blockIndex, ref) {
@@ -207,6 +328,7 @@ function stripWrappers(raw) {
  * - 模型代写的"我"行直接丢掉
  * - 没带名字的行算作 contact 说的
  * - 没带时间、而线程本身有时间的，接着线程最后一条往后排
+ * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
  */
 export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false } = {}) {
     const me = new Set(meNames.filter(Boolean));
@@ -215,6 +337,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     const tailOpen = partial && rows.length > 0 && !/\n\s*$/.test(String(raw ?? ''));
     const base = lastTime(threadLines);
     const out = [];
+    const actions = [];
     let dropped = 0;
     let clock = base;
     rows.forEach((row, i) => {
@@ -233,11 +356,23 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             line = { type: 'msg', time: '', sender: contact || '对方', text: sanitizeText(parsed.text) };
         }
         if (!line.text) return;
+        const action = parseAction(line.text);
+        if (action) {
+            actions.push(action);
+            return;
+        }
         // 模型发的图片消息只留描述，地址等真的生成出来再补
         const image = parseImage(line.text);
         if (image) {
             line.text = formatImage(image.desc);
             line.image = { desc: parseImage(line.text).desc, url: '' };
+        } else {
+            // 对方发的转账 / 红包收没收由 user 决定，模型自己写的"已收款"不算
+            const card = parseCard(line.text);
+            if (card) {
+                line.text = formatCard({ ...card, state: '' });
+                line.card = parseCard(line.text);
+            }
         }
         if (base) {
             if (!line.time) line.time = addMinutes(clock, clock === base ? 1 : 0);
@@ -248,7 +383,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         line.open = tailOpen && i === rows.length - 1;
         out.push(line);
     });
-    return { lines: out.slice(0, maxLines), dropped };
+    return { lines: out.slice(0, maxLines), dropped, actions };
 }
 
 export function isUserOwner(owner, userName) {

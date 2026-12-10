@@ -3,7 +3,7 @@
 
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier } from './src/images.js';
-import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setImageUrl } from './src/parser.js';
+import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setCardState, setImageUrl, settleMine } from './src/parser.js';
 import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
@@ -115,15 +115,20 @@ async function requestReply(message, blockIndex, earlierSave) {
         });
         if (controller.signal.aborted) return;
 
-        const { lines: reply, dropped } = parseReply(raw, replyOptions);
-        if (!reply.length) {
+        const { lines: reply, dropped, actions } = parseReply(raw, replyOptions);
+        // 只回了一个 [收款] 也算数：对方收了钱没说话
+        if (!reply.length && !actions.length) {
             throw new Error(dropped ? '模型只替"我"写了消息，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
         if (getContext().chat.indexOf(message) < 0) return;
         const target = locateBlock(message.mes, blockIndex, block);
         if (!target) throw new Error('正文被改过，找不到这段对话了');
-        commit(message, appendLines(message.mes, target.index, reply.map(formatLine)));
+        // 对方收下 / 退还了"我"发的转账、红包：先记在那条卡片上，再接新消息
+        let text = message.mes;
+        const mineLine = (l) => l.sender === ME || l.sender === ctx.name1;
+        for (const action of actions) text = settleMine(text, target.index, action, mineLine) ?? text;
+        commit(message, appendLines(text, target.index, reply.map(formatLine)));
         written = true;
         // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
         if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).slice(0, 1).map((l) => ({ index: target.index, desc: l.image.desc }));
@@ -168,6 +173,33 @@ async function onSend(message, blockIndex, input) {
         notify('error', '消息已写进正文，但保存聊天失败');
     });
     await requestReply(message, blockIndex, saved);
+}
+
+/** user 点了对方发来的转账（收款 / 退还）或红包（拆开）：把结果记在那条卡片上，不另外请求回复。 */
+async function onCard(message, blockIndex, lineIndex, act) {
+    const ctx = getContext();
+    const mesId = ctx.chat.indexOf(message);
+    if (mesId < 0) return;
+    if (mesId !== ctx.chat.length - 1) {
+        notify('info', '只有最新一楼的手机可以操作');
+        syncLiveFloor();
+        return;
+    }
+    const block = findPhoneBlocks(message.mes)[blockIndex];
+    const line = block && parseLines(block.body)[lineIndex];
+    // 自己发的要等对方处理，不能自己点
+    if (!line?.card || line.sender === ME || line.sender === ctx.name1) return;
+    const state = { accept: '已收款', return: '已退还', open: '已领取' }[act];
+    const next = setCardState(message.mes, blockIndex, lineIndex, state);
+    if (next === null) return;
+    commit(message, next);
+    refreshPanel(message, blockIndex);
+    try {
+        await ctx.saveChat();
+    } catch (err) {
+        console.error(LOG, '保存聊天失败', err);
+        notify('error', '已经记在正文里，但保存聊天失败');
+    }
 }
 
 function onStop(message, blockIndex) {
@@ -226,6 +258,7 @@ async function init() {
         onStop,
         onImage: requestImage,
         onZoom: zoomImage,
+        onCard,
     });
     mountSettings({
         onChange: (key) => {

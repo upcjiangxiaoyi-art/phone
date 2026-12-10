@@ -6,6 +6,13 @@ import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './s
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
 
+/** 卡片消息的规则：对方怎么发转账 / 红包 / 音乐 / 链接，怎么处理"我"发的转账和红包。 */
+export const CARD_RULE = `除了文字，还可以发四种卡片。每张卡片单独一行，整条消息的内容只写这一个方括号，前后不加别的字：
+   [转账：金额｜备注]　[红包：祝福语｜金额]　[音乐：歌名｜歌手]　[链接：标题｜一句话说明]
+   金额只写数字。只在这个人此刻真的会这么做时才发（给钱、发红包、分享正在听的歌或刚看到的东西），不要每次都发，一次回复最多一张。
+   线程里"我"发来的转账或红包：这个人收下，就单独一行写 [收款]（红包写 [领取]）；不肯收转账就写 [退还]；还没看到手机或还在犹豫就先不写。写完照常回消息。后面已经带着"已收款 / 已退还 / 已领取"的是处理完的，不要再处理。
+   对方自己发出去的转账和红包，收不收由"我"决定，不要替"我"写结果。`;
+
 /** 世界书里教主 AI 怎么输出 <phone> 的条目，对回短信的模型没用还会带偏，去掉。 */
 export function stripPhoneRules(text) {
     return String(text ?? '').replace(RULES_RE, '').replace(/\n{3,}/g, '\n\n').trim();
@@ -86,6 +93,7 @@ export async function buildMessages(mesId, blockIndex) {
             ? `\n   这些人的固定长相系统会自动补上，画面描述里不用再写：${known.join('、')}。其他人物请写清外貌。`
             : '\n   画面里有人物时，把外貌也写清楚。';
     }
+    if (settings.cardsEnabled) system[0] += `\n${settings.imageEnabled ? 7 : 6}. ${CARD_RULE}`;
     if (settings.includeCard) {
         const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
             .filter(Boolean)
