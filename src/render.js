@@ -26,7 +26,7 @@ export function resetFloorState(message) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {} };
+let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -327,7 +327,7 @@ function sendOnEnter() {
     return typeof fn === 'function' ? !!fn() : !window.matchMedia('(pointer: coarse)').matches;
 }
 
-// 输入框旁边的「＋」：发转账、红包、音乐、链接。每种两个格子，第二个可以不填。
+// 输入框旁边的「＋」：发图片、转账、红包、音乐、链接。后四种每种两个格子，第二个可以不填。
 const COMPOSE = [
     { kind: 'transfer', label: '转账', icon: '¥', first: '金额', second: '备注（可不写）', money: true },
     { kind: 'redpacket', label: '红包', icon: '🧧', first: '金额', second: '祝福语（可不写）', money: true },
@@ -339,13 +339,105 @@ const COMPOSE = [
  * @param {(text: string) => boolean} send 把一条卡片消息发出去；这会儿发不了返回 false
  * @param {() => string[]} members 群聊里能 @ 的人；不是群聊返回空数组
  * @param {(name: string) => void} mention 往输入框里放一个 @名字
+ * @param {(file: File, caption: string) => Promise<void>} sendPhoto 发一张图片；发不出去就抛错
  * @returns {{tray: HTMLElement, toggle: () => void}}
  */
-function buildTray(send, members, mention) {
+function buildTray(send, members, mention, sendPhoto) {
     const tray = el('div', 'stphone-tray');
     tray.hidden = true;
+    const photoForm = () => {
+        const vision = !!getSettings().visionEnabled;
+        const box = el('div', 'stphone-tray-form');
+        const picker = el('input');
+        picker.type = 'file';
+        picker.accept = 'image/*';
+        picker.hidden = true;
+        const pick = el('button', 'stphone-tray-pick', '选一张图片');
+        pick.type = 'button';
+        const note = el('input', 'stphone-field');
+        note.type = 'text';
+        note.autocomplete = 'off';
+        note.placeholder = vision ? '想说的话（可不写）' : '图片里是什么（必填，对方只能靠这句话知道）';
+        const error = el('div', 'stphone-tray-error');
+        const ok = el('button', 'stphone-tray-ok', '发图片');
+        const back = el('button', 'stphone-tray-back', '取消');
+        ok.type = 'button';
+        back.type = 'button';
+        let file = null;
+        let preview = '';
+        let busy = false;
+        const drop = () => {
+            if (preview) URL.revokeObjectURL(preview);
+            preview = '';
+        };
+        pick.addEventListener('click', () => picker.click());
+        picker.addEventListener('change', () => {
+            file = picker.files?.[0] ?? null;
+            drop();
+            error.textContent = '';
+            if (!file) {
+                pick.replaceChildren('选一张图片');
+                return;
+            }
+            preview = URL.createObjectURL(file);
+            const thumb = el('img', 'stphone-tray-thumb');
+            thumb.src = preview;
+            thumb.alt = '';
+            pick.replaceChildren(thumb, el('span', '', '换一张'));
+        });
+        const submit = async () => {
+            if (busy) return;
+            if (!file) {
+                error.textContent = '先选一张图片';
+                return;
+            }
+            if (!vision && !note.value.trim()) {
+                error.textContent = '写一句图片里是什么';
+                note.focus();
+                return;
+            }
+            busy = true;
+            ok.disabled = true;
+            ok.textContent = '正在发…';
+            try {
+                await sendPhoto(file, note.value);
+                drop();
+                close();
+            } catch (err) {
+                error.textContent = String(err?.message ?? err);
+                ok.textContent = '发图片';
+            } finally {
+                busy = false;
+                ok.disabled = false;
+            }
+        };
+        ok.addEventListener('click', submit);
+        back.addEventListener('click', () => {
+            drop();
+            menu();
+        });
+        note.addEventListener('input', () => {
+            error.textContent = '';
+        });
+        note.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                submit();
+            }
+        });
+        const buttons = el('div', 'stphone-tray-buttons');
+        buttons.append(back, ok);
+        const hint = el('div', 'stphone-tray-hint', vision ? '对方会真的看到这张图（回短信的模型要能看图）' : '没开识图：对方看不到图，只知道你写的这句话');
+        box.append(el('div', 'stphone-tray-title', '📷 图片'), picker, pick, note, hint, error, buttons);
+        tray.replaceChildren(box);
+    };
     const menu = () => {
         const row = el('div', 'stphone-tray-menu');
+        const photo = el('button', 'stphone-tray-chip');
+        photo.type = 'button';
+        photo.append(el('span', 'stphone-tray-icon', '📷'), el('span', '', '图片'));
+        photo.addEventListener('click', photoForm);
+        row.append(photo);
         for (const item of COMPOSE) {
             const chip = el('button', 'stphone-tray-chip');
             chip.type = 'button';
@@ -491,10 +583,13 @@ function buildPanel(mesId, message, block) {
             if (blockState(message, block.index).pending) return false;
             handlers.onSend(message, block.index, text);
             return true;
-        }, people, (name) => mention(name));
+        }, people, (name) => mention(name), async (file, caption) => {
+            if (blockState(message, block.index).pending) throw new Error('对方正在回消息，等一下再发');
+            await handlers.onSendPhoto(message, block.index, file, caption);
+        });
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
-        plus.title = '转账、红包、音乐、链接';
+        plus.title = '图片、转账、红包、音乐、链接';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
         root.append(tray, foot, el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));

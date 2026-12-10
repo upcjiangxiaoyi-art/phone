@@ -2,8 +2,8 @@
 // 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
 
 import { fetchCustomModels, generate } from './src/api.js';
-import { atelierPresets, atelierReferenceSets, generateImage, getAtelier } from './src/images.js';
-import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setCardState, setImageUrl, settleMine } from './src/parser.js';
+import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
+import { ME, UNSEEN, appendLines, buildMyLines, findPhoneBlocks, formatImage, formatLine, lastTime, addMinutes, locateBlock, parseLines, parseReply, setCardState, setImageDesc, setImageUrl, settleMine } from './src/parser.js';
 import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
@@ -85,6 +85,7 @@ async function requestReply(message, blockIndex, earlierSave) {
 
     let frame = 0;
     let written = false;
+    let withPhotos = false;
     let photos = [];
     const release = () => {
         if (frame) cancelAnimationFrame(frame);
@@ -100,8 +101,15 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs } = await buildMessages(mesId, blockIndex);
+        const { messages, block, lines, replyAs, photos: attached } = await buildMessages(mesId, blockIndex);
         const replyOptions = { contact: replyAs, meNames: [ME, ctx.name1], threadLines: lines };
+        // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
+        if (attached.length) {
+            withPhotos = true;
+            const urls = await Promise.all(attached.map(photoDataUrl));
+            const last = messages.at(-1);
+            last.content = [{ type: 'text', text: last.content }, ...urls.map((url) => ({ type: 'image_url', image_url: { url } }))];
+        }
 
         const raw = await generate(messages, {
             signal: controller.signal,
@@ -115,9 +123,9 @@ async function requestReply(message, blockIndex, earlierSave) {
         });
         if (controller.signal.aborted) return;
 
-        const { lines: reply, dropped, actions } = parseReply(raw, replyOptions);
+        const { lines: reply, dropped, actions, seen } = parseReply(raw, replyOptions);
         // 只回了一个 [收款] 也算数：对方收了钱没说话
-        if (!reply.length && !actions.length) {
+        if (!reply.length && !actions.length && !seen.length) {
             throw new Error(dropped ? '模型只替"我"写了消息，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
@@ -128,13 +136,17 @@ async function requestReply(message, blockIndex, earlierSave) {
         let text = message.mes;
         const mineLine = (l) => l.sender === ME || l.sender === ctx.name1;
         for (const action of actions) text = settleMine(text, target.index, action, mineLine) ?? text;
+        // 这次附给模型看的图：按顺序记上它写的描述。它没写描述的也不再重发，免得每次回复都带着图
+        attached.forEach((url, i) => {
+            text = setImageDesc(text, target.index, url, seen[i] || '图片') ?? text;
+        });
         commit(message, appendLines(text, target.index, reply.map(formatLine)));
         written = true;
         // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
         if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).slice(0, 1).map((l) => ({ index: target.index, desc: l.image.desc }));
     } catch (err) {
         if (err?.name !== 'AbortError') {
-            st.error = String(err?.message ?? err);
+            st.error = String(err?.message ?? err) + (withPhotos ? '（这次带了你发的图片：回短信的模型要能看图，不能的话到设置里关掉「识图」）' : '');
             console.error(LOG, '回复失败', err);
         }
     } finally {
@@ -162,7 +174,8 @@ async function onSend(message, blockIndex, input) {
         syncLiveFloor();
         return;
     }
-    const mine = buildMyLines(input, parseLines(block.body));
+    // input 是输入框里的字；也可以直接给已经拼好的"我"行（发图片时用）
+    const mine = Array.isArray(input) ? input : buildMyLines(input, parseLines(block.body));
     if (!mine.length) return;
 
     commit(message, appendLines(message.mes, blockIndex, mine.map(formatLine)));
@@ -200,6 +213,29 @@ async function onCard(message, blockIndex, lineIndex, act) {
         console.error(LOG, '保存聊天失败', err);
         notify('error', '已经记在正文里，但保存聊天失败');
     }
+}
+
+/**
+ * user 发一张图片：缩小后存进酒馆，写成"我"的图片消息，再去请求回复。
+ * 开着识图时描述先写"待识别"，由回短信的模型看图后补上；关着时描述就是 user 自己写的说明。
+ * @param {string} caption 开着识图时是跟着图一起发的一句话（可空）；关着时是图片说明（必填）
+ */
+async function onSendPhoto(message, blockIndex, file, caption) {
+    const ctx = getContext();
+    const vision = !!getSettings().visionEnabled;
+    const note = String(caption ?? '').trim();
+    if (!vision && !note) throw new Error('没开识图时要写一句图片里是什么，对方只能靠这句话知道');
+    if (ctx.chat.indexOf(message) !== ctx.chat.length - 1) throw new Error('只有最新一楼的手机可以发消息');
+    const url = await saveUserPhoto(file);
+    const block = findPhoneBlocks(message.mes)[blockIndex];
+    if (ctx.chat.indexOf(message) < 0 || !block) throw new Error('这段手机对话已经不在了，图片没发出去');
+    const thread = parseLines(block.body);
+    const base = lastTime(thread);
+    const time = base ? addMinutes(base, 1) : '';
+    const lines = [{ type: 'msg', time, sender: ME, text: formatImage(vision ? UNSEEN : note, url) }];
+    if (vision && note) lines.push(...buildMyLines(note, thread));
+    // 不等回复：图片一写进正文就算发出去了
+    onSend(message, blockIndex, lines);
 }
 
 function onStop(message, blockIndex) {
@@ -259,6 +295,7 @@ async function init() {
         onImage: requestImage,
         onZoom: zoomImage,
         onCard,
+        onSendPhoto,
     });
     mountSettings({
         onChange: (key) => {

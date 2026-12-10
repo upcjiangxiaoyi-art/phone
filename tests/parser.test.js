@@ -316,3 +316,24 @@ test('群聊回复：没写名字的行算上一个说话的人，开头就没�
     ]);
     assert.equal(lines[4].card.kind, 'link');
 });
+
+// ---------- user 发图片，模型识图 ----------
+test('识图：回复里的 [识图：…] 不算消息，按顺序收起来', () => {
+    assert.equal(cards.parseSeen('[识图：一只橘猫趴在键盘上]'), '一只橘猫趴在键盘上');
+    assert.equal(cards.parseSeen('【图片描述: 自拍，穿白裙子】'), '自拍，穿白裙子');
+    assert.equal(cards.parseSeen('[识图：]'), '');
+    assert.equal(cards.parseSeen('我看了[识图：猫]'), '');
+    assert.equal(cards.parseSeen('[图片：猫]'), '');
+    const { lines, seen } = parseReply('[识图：一只橘猫趴在键盘上]\n斯长留：[识图：第二张是晚饭]\n[23:01] 斯长留：这猫挺胖', { contact: '斯长留', threadLines: parseLines('[23:00] 我：[图片：待识别](/user/images/A/phone_me_1.jpg)') });
+    assert.deepEqual(seen, ['一只橘猫趴在键盘上', '第二张是晚饭']);
+    assert.deepEqual(lines.map(formatLine), ['[23:01] 斯长留：这猫挺胖']);
+});
+
+test('识图：按地址给我发的图片换描述，别的图不动', () => {
+    const text = '<phone app="微信" owner="user" contact="A">\n[23:00] 我：[图片：待识别](/user/images/A/phone_me_1.jpg)\n[23:00] 我：[图片：待识别](/user/images/A/phone_me_2.jpg)\n[23:01] A：[图片：雨]\n</phone>';
+    const next = cards.setImageDesc(text, 0, '/user/images/A/phone_me_2.jpg', '一碗[牛肉]面');
+    assert.equal(next, text.replace('[图片：待识别](/user/images/A/phone_me_2.jpg)', '[图片：一碗[牛肉 面](/user/images/A/phone_me_2.jpg)'));
+    assert.equal(cards.setImageDesc(text, 0, '/user/images/A/nope.jpg', 'x'), null);
+    assert.equal(cards.setImageDesc(text, 2, '/user/images/A/phone_me_1.jpg', 'x'), null);
+    assert.equal(cards.UNSEEN, '待识别');
+});

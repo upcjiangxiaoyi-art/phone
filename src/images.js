@@ -26,7 +26,7 @@ function blobToBase64(blob) {
     });
 }
 
-async function saveToTavern(base64) {
+async function saveToTavern(base64, prefix = 'phone') {
     const ctx = getContext();
     const folder = ctx.characters?.[ctx.characterId]?.name || 'phone';
     const res = await fetch('/api/images/upload', {
@@ -36,12 +36,51 @@ async function saveToTavern(base64) {
             image: base64,
             format: sniffFormat(base64),
             ch_name: folder,
-            filename: `phone_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            filename: `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json.path) throw new Error(json.error || '图片存进酒馆失败');
     return String(json.path).replace(/\\/g, '/').replace(/^(?!\/)/, '/');
+}
+
+const PHOTO_MAX_EDGE = 1280;
+
+/** 把 user 选的图片缩到长边不超过 1280、转成 JPEG：省流量，发给模型看也够清楚。 */
+async function shrinkPhoto(file) {
+    const bitmap = await createImageBitmap(file).catch(() => null);
+    if (!bitmap) throw new Error('这张图片打不开，换一张试试（支持 JPG、PNG、WebP、GIF）');
+    const scale = Math.min(1, PHOTO_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const g = canvas.getContext('2d');
+    // 透明底的图转 JPEG 会变黑，先垫一层白
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    return canvas.toDataURL('image/jpeg', 0.85).split(',')[1] ?? '';
+}
+
+/**
+ * user 在手机里发的图片：缩小后存进酒馆（/user/images/角色名/phone_me_*.jpg）。
+ * @param {File|Blob} file
+ * @returns {Promise<string>} 本地地址
+ */
+export async function saveUserPhoto(file) {
+    if (!file || !/^image\//.test(file.type || '')) throw new Error('选的不是图片');
+    const base64 = await shrinkPhoto(file);
+    if (!base64) throw new Error('图片处理失败');
+    return await saveToTavern(base64, 'phone_me');
+}
+
+/** 把存在酒馆本地的图片读成 data URL，给能看图的模型用。 */
+export async function photoDataUrl(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`图片读不出来了（HTTP ${res.status}）`);
+    const blob = await res.blob();
+    return `data:${blob.type || 'image/jpeg'};base64,${await blobToBase64(blob)}`;
 }
 
 async function callImagesApi(settings, prompt, extra, signal) {

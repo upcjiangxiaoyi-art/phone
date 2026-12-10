@@ -99,6 +99,12 @@ async function viaProfile(settings, messages, { signal, onText, maxTokens }) {
     if (!settings.profileId) throw new Error('还没选连接预设');
     const service = getContext().ConnectionManagerRequestService;
     if (!service) throw new Error('这个版本的酒馆不支持连接预设请求，请升级或换一种来源');
+    if (hasImages(messages)) {
+        const ctx = getContext();
+        const profile = ctx.extensionSettings?.connectionManager?.profiles?.find((p) => p.id === settings.profileId);
+        const kind = ctx.CONNECT_API_MAP?.[profile?.api]?.selected;
+        if (kind && kind !== 'openai') throw new Error(NO_IMAGES);
+    }
     const result = await service.sendRequest(settings.profileId, messages, maxTokens, {
         stream: !!settings.stream,
         signal,
@@ -117,23 +123,55 @@ async function viaProfile(settings, messages, { signal, onText, maxTokens }) {
     return result?.content ?? '';
 }
 
+const NO_IMAGES = '这个连接是文本补全，图片交不到模型手里。换成聊天补全的连接，或在设置里关掉“识图”';
+
+const hasImages = (messages) => messages.some((m) => Array.isArray(m.content));
+
 async function viaMain(messages, { signal, maxTokens }) {
     const ctx = getContext();
-    const request = ctx.generateRaw({ prompt: messages, responseLength: maxTokens });
-    if (!signal) return await request;
-    // generateRaw 不接 AbortSignal，取消时只能不再等它
-    return await Promise.race([
-        request,
-        new Promise((_, reject) => {
-            const abort = () => reject(new DOMException('Aborted', 'AbortError'));
-            if (signal.aborted) abort();
-            else signal.addEventListener('abort', abort, { once: true });
-        }),
-    ]);
+    if (hasImages(messages) && ctx.mainApi !== 'openai') throw new Error(NO_IMAGES);
+    // generateRaw 只认字符串正文，带图的数组会被它压成一段文字。
+    // 所以先只给文字，等酒馆发出“提示词就绪”时再把图片接回原来那条消息上。
+    const images = new Map();
+    const prompt = messages.map((m) => {
+        if (!Array.isArray(m.content)) return { ...m };
+        const plain = { ...m, content: m.content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') };
+        images.set(plain, m.content.filter((p) => p.type !== 'text'));
+        return plain;
+    });
+    const attach = (data) => {
+        if (data?.dryRun || !Array.isArray(data?.chat)) return;
+        for (const message of data.chat) {
+            const extra = images.get(message);
+            if (extra && typeof message.content === 'string') {
+                message.content = [{ type: 'text', text: message.content }, ...extra];
+            }
+        }
+    };
+    const event = ctx.eventTypes?.CHAT_COMPLETION_PROMPT_READY;
+    if (images.size) {
+        if (!event) throw new Error('这个版本的酒馆没法在“跟随当前连接”时带图，换一种回复来源或关掉“识图”');
+        ctx.eventSource.on(event, attach);
+    }
+    try {
+        const request = ctx.generateRaw({ prompt, responseLength: maxTokens });
+        if (!signal) return await request;
+        // generateRaw 不接 AbortSignal，取消时只能不再等它
+        return await Promise.race([
+            request,
+            new Promise((_, reject) => {
+                const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+                if (signal.aborted) abort();
+                else signal.addEventListener('abort', abort, { once: true });
+            }),
+        ]);
+    } finally {
+        if (images.size) ctx.eventSource.removeListener(event, attach);
+    }
 }
 
 /**
- * @param {{role: string, content: string}[]} messages
+ * @param {{role: string, content: string | object[]}[]} messages content 是数组时按 OpenAI 的多模态写法带图
  * @param {object} [opts]
  * @param {AbortSignal} [opts.signal]
  * @param {(fullText: string) => void} [opts.onText] 流式时的回调，参数是累计全文

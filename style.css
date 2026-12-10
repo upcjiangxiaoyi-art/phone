@@ -489,7 +489,7 @@ img.stphone-zoom {
 
 .stphone-tray-menu {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 0.4em;
 }
 
@@ -547,6 +547,38 @@ img.stphone-zoom {
 .stphone .stphone-field::placeholder {
     color: var(--stphone-muted);
     opacity: 0.8;
+}
+
+.stphone .stphone-tray-pick {
+    display: flex;
+    gap: 0.6em;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 3.2em;
+    margin: 0;
+    padding: 0.4em;
+    border: 1px dashed var(--stphone-border);
+    border-radius: 8px;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-muted);
+    font: inherit;
+    cursor: pointer;
+}
+
+.stphone .stphone-tray-thumb {
+    display: block;
+    width: auto;
+    max-width: 60%;
+    height: auto;
+    max-height: 6em;
+    margin: 0;
+    border-radius: 6px;
+}
+
+.stphone-tray-hint {
+    color: var(--stphone-muted);
+    font-size: 0.75em;
 }
 
 .stphone-tray-error {

@@ -1,7 +1,7 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
 import { lookNames, splitNames } from './compose.js';
-import { ME, findPhoneBlocks, formatLine, isMine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
+import { ME, UNSEEN, findPhoneBlocks, formatLine, isLocalImageUrl, isMine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
@@ -75,8 +75,9 @@ export function groupRule(contact, members) {
 /**
  * @param {number} mesId 楼层号
  * @param {number} blockIndex 这一楼里第几个 <phone>
- * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[], replyAs: string}>}
+ * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[], replyAs: string, photos: string[]}>}
  *   replyAs：模型没写名字的行算谁说的（私聊是对方；群聊是最近说话的那个成员）
+ *   photos："我"发的、模型还没看过的图片地址（开着识图时才有），调用方把图附在 user 消息后面
  */
 export async function buildMessages(mesId, blockIndex) {
     const ctx = getContext();
@@ -124,6 +125,10 @@ export async function buildMessages(mesId, blockIndex) {
 
     const thread = stripImageUrls(lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n'));
     const lastMine = [...lines].reverse().find((l) => l.type === 'msg');
+    // "我"发的图片里还没被看过的（最多带最近 3 张），这次附给模型看
+    const photos = settings.visionEnabled
+        ? lines.filter((l) => l.image?.desc === UNSEEN && isLocalImageUrl(l.image.url) && isMine(l, block, ctx.name1)).map((l) => l.image.url).slice(-3)
+        : [];
     let ask;
     if (group) {
         ask = lastMine?.sender === ME
@@ -133,6 +138,9 @@ export async function buildMessages(mesId, blockIndex) {
         ask = lastMine?.sender === ME
             ? `现在以「${contact}」的身份回复"我"刚发的消息。只输出新的消息行。`
             : `现在以「${contact}」的身份接着发消息。只输出新的消息行。`;
+    }
+    if (photos.length) {
+        ask += `\n线程里"我"发的、写着"${UNSEEN}"的图片有 ${photos.length} 张，按先后顺序附在这条消息后面。先为每张图单独写一行 [识图：用一两句话客观描述图里看得到的内容]，再照常回消息；回的时候要像这个人真的在手机上看到了这张图一样。`;
     }
     const user = [
         section('最近剧情', fill(recentStory(ctx, mesId, block, Number(settings.recentFloors) || 0))),
@@ -145,6 +153,7 @@ export async function buildMessages(mesId, blockIndex) {
         lines,
         // 群名不是人：没写名字的行算最近说话的那个成员
         replyAs: group ? (speakers.at(-1) ?? roster[0] ?? contact) : contact,
+        photos,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },
             { role: 'user', content: user.filter(Boolean).join('\n\n') },

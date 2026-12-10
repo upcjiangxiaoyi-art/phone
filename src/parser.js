@@ -22,6 +22,11 @@ export const DEFAULT_GREETING = '恭喜发财，大吉大利';
 // 对方处理"我"发的转账 / 红包：回复里单独一行 [收款] [退还] [领取]
 const ACTION_RE = /^[[【]\s*(已?收款|收下转账|已?退还|已?退回|已?领取|领取红包|收下红包)\s*[\]】]$/;
 
+// user 发的图片在模型看过之前，描述先写这个；看过之后换成模型写的一句话
+export const UNSEEN = '待识别';
+// 模型看了 user 发的图之后单独写一行 [识图：图里有什么]
+const SEEN_RE = /^[[【]\s*(?:识图|看图|图片描述)\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
+
 function pad2(n) {
     return String(n).padStart(2, '0');
 }
@@ -265,6 +270,24 @@ export function setImageUrl(text, blockIndex, desc, url) {
     return null;
 }
 
+/** 模型回复里的识图结果：[识图：一只橘猫趴在键盘上] -> "一只橘猫趴在键盘上"；不是就返回空串。 */
+export function parseSeen(text) {
+    return String(text ?? '').trim().match(SEEN_RE)?.[1]?.trim() ?? '';
+}
+
+/** 给地址是 url 的那条图片消息换描述（user 发的图被模型看过之后用）。找不到返回 null。 */
+export function setImageDesc(text, blockIndex, url, desc) {
+    const src = String(text ?? '');
+    const block = findPhoneBlocks(src)[blockIndex];
+    if (!block) return null;
+    const rows = block.body.split('\n');
+    const at = rows.findIndex((row) => parseLine(row)?.image?.url === url);
+    if (at < 0) return null;
+    const line = parseLine(rows[at]);
+    rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
+    return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
+}
+
 /**
  * 给第 blockIndex 个块里第 lineIndex 条消息（parseLines 的序号）的转账 / 红包记上处理结果。
  * 那条不是卡片、已经处理过、或者状态对不上这种卡片时返回 null。
@@ -370,6 +393,7 @@ function stripWrappers(raw) {
  * - 没带名字的行算作 contact 说的
  * - 没带时间、而线程本身有时间的，接着线程最后一条往后排
  * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
+ * - [识图：……] 是模型看了 user 发的图之后写的描述，也不算消息，按顺序收进 seen
  */
 export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false } = {}) {
     const me = new Set(meNames.filter(Boolean));
@@ -379,6 +403,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     const base = lastTime(threadLines);
     const out = [];
     const actions = [];
+    const seen = [];
     let dropped = 0;
     let clock = base;
     // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
@@ -405,6 +430,11 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             actions.push(action);
             return;
         }
+        const look = parseSeen(line.text);
+        if (look) {
+            seen.push(look);
+            return;
+        }
         // 模型发的图片消息只留描述，地址等真的生成出来再补
         const image = parseImage(line.text);
         if (image) {
@@ -427,7 +457,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         line.open = tailOpen && i === rows.length - 1;
         out.push(line);
     });
-    return { lines: out.slice(0, maxLines), dropped, actions };
+    return { lines: out.slice(0, maxLines), dropped, actions, seen };
 }
 
 export function isUserOwner(owner, userName) {
