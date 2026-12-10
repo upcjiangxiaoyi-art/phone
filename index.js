@@ -125,7 +125,8 @@ async function requestReply(message, blockIndex, earlierSave) {
         if (!target) throw new Error('正文被改过，找不到这段对话了');
         commit(message, appendLines(message.mes, target.index, reply.map(formatLine)));
         written = true;
-        if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).map((l) => ({ index: target.index, desc: l.image.desc }));
+        // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
+        if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).slice(0, 1).map((l) => ({ index: target.index, desc: l.image.desc }));
     } catch (err) {
         if (err?.name !== 'AbortError') {
             st.error = String(err?.message ?? err);
