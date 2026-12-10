@@ -444,7 +444,7 @@ async function init() {
         onChange: (key) => {
             if (key === 'skin') applySkin();
             // 开关生图后，描述卡片上"点这里生成"的提示要跟着变
-            if (key === 'imageEnabled' && getSettings().enabled) {
+            if ((key === 'imageEnabled' || key === 'voiceShowText') && getSettings().enabled) {
                 restoreAll();
                 renderAll();
             }

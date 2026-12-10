@@ -49,7 +49,8 @@ export const defaults = Object.freeze({
     atelierQuality: '',
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
     imageRule: DEFAULT_IMAGE_RULE,
-    cardsEnabled: true, // 回短信的模型可以发转账、红包、音乐、链接卡片，也能收 / 退 user 发的
+    cardsEnabled: true, // 回短信的模型可以发语音、定位、转账、红包、音乐、链接，也能收 / 退 user 发的
+    voiceShowText: false, // 语音直接显示文字，不用点「转文字」
     composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不回
     composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
     speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
@@ -201,7 +202,8 @@ const HTML = `
       <label>带上最近几楼正文<input class="text_pole" type="number" min="0" max="50" step="1" data-k="recentFloors"></label>
       <label class="checkbox_label"><input type="checkbox" data-k="includeCard"><span>带上角色卡和 user 设定</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="includeWorldInfo"><span>带上世界书（按最近正文触发）</span></label>
-      <label class="checkbox_label"><input type="checkbox" data-k="cardsEnabled"><span>对方可以发转账、红包、音乐、链接，也会收下或退还你发的</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="cardsEnabled"><span>对方可以发语音、定位、转账、红包、音乐、链接，也会收下或退还你发的</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="voiceShowText"><span>语音直接显示文字（不勾就是点「转文字」才显示）</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="visionEnabled"><span>识图：你发的图片交给回短信的模型看（模型要能看图；不能就关掉，发图时自己写一句说明）</span></label>
       <label>插件预设（可用 {{app}} {{contact}} 和酒馆宏）
         <textarea class="text_pole textarea_compact" rows="8" data-k="preset"></textarea>

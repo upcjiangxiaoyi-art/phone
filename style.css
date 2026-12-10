@@ -460,6 +460,129 @@ img.stphone-zoom {
     opacity: 1;
 }
 
+/* 定位卡片：和音乐、链接一个样子，下面多一小块示意地图。颜色可以用 --stphone-map-bg / --stphone-map-road 改 */
+.stphone .stphone-card--location {
+    border: 1px solid var(--stphone-border);
+    background: var(--stphone-in-bg);
+    color: var(--stphone-in-text);
+}
+
+.stphone-card--location .stphone-card-icon {
+    background: var(--stphone-bg);
+}
+
+.stphone-card--location .stphone-card-foot {
+    border-top-color: var(--stphone-border);
+    color: var(--stphone-muted);
+    opacity: 1;
+}
+
+.stphone-card-map {
+    position: relative;
+    height: 4.4em;
+    background-color: var(--stphone-map-bg, #dfe9d8);
+    background-image:
+        linear-gradient(118deg, transparent 44%, var(--stphone-map-road, #ffffff) 44%, var(--stphone-map-road, #ffffff) 53%, transparent 53%),
+        linear-gradient(28deg, transparent 62%, var(--stphone-map-road, #ffffff) 62%, var(--stphone-map-road, #ffffff) 68%, transparent 68%),
+        linear-gradient(90deg, transparent 18%, var(--stphone-map-road, #ffffff) 18%, var(--stphone-map-road, #ffffff) 22%, transparent 22%);
+}
+
+.stphone-card-map::after {
+    content: '📍';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -78%);
+    font-size: 1.5em;
+    line-height: 1;
+}
+
+:root[data-stphone-skin="dark"] .stphone .stphone-card-map {
+    --stphone-map-bg: #2b332c;
+    --stphone-map-road: #454f47;
+}
+
+/* 语音条：长度跟着秒数变，下面是「转文字」展开的内容 */
+.stphone-voice-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25em;
+    max-width: 100%;
+}
+
+.stphone-row--me .stphone-voice-wrap {
+    align-items: flex-end;
+}
+
+.stphone .stphone-voice {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    box-sizing: border-box;
+    width: calc(4.6em + var(--stphone-voice-len, 1) * 0.13em);
+    max-width: 100%;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.stphone-row--me .stphone-voice {
+    flex-direction: row-reverse;
+}
+
+.stphone-voice-wave {
+    display: inline-flex;
+    flex: 0 0 auto;
+    width: 1.15em;
+    height: 1.15em;
+}
+
+.stphone-voice-wave svg {
+    width: 100%;
+    height: 100%;
+}
+
+.stphone-row--me .stphone-voice-wave {
+    transform: scaleX(-1);
+}
+
+.stphone-voice-sec {
+    font-variant-numeric: tabular-nums;
+}
+
+.stphone-voice-text {
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: 0.45em 0.7em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 0.6em;
+    background: var(--stphone-bg);
+    color: var(--stphone-text);
+    font-size: 0.92em;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.stphone-voice-text[hidden] {
+    display: none;
+}
+
+.stphone .stphone-voice-toggle {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--stphone-muted);
+    font: inherit;
+    font-size: 0.78em;
+    cursor: pointer;
+}
+
+.stphone .stphone-voice-toggle:hover {
+    color: var(--stphone-accent);
+}
+
 /* 输入框旁边的「＋」和它展开的那一条 */
 .stphone .stphone-plus {
     flex: 0 0 auto;
@@ -489,7 +612,7 @@ img.stphone-zoom {
 
 .stphone-tray-menu {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 0.4em;
 }
 

@@ -10,10 +10,12 @@ const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 const IMAGE_RE = /^[[【]\s*(?:图片|照片|image)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
 const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
 
-// 卡片消息：转账 / 红包 / 音乐 / 链接。整条消息只写一个方括号，字段用 ｜ 隔开，处理结果接在最后一个字段。
-const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享)\s*[:：]\s*([^\]】]*?)\s*[\]】]$/;
-const CARD_KINDS = { 转账: 'transfer', 红包: 'redpacket', 音乐: 'music', 歌曲: 'music', 链接: 'link', 分享: 'link' };
-const CARD_LABELS = { transfer: '转账', redpacket: '红包', music: '音乐', link: '链接' };
+// 卡片消息：转账 / 红包 / 音乐 / 链接 / 定位 / 语音。整条消息只写一个方括号，字段用 ｜ 隔开，处理结果接在最后一个字段。
+const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享|定位|位置|语音|语音消息)\s*[:：]\s*([^\]】]*?)\s*[\]】]$/;
+const CARD_KINDS = { 转账: 'transfer', 红包: 'redpacket', 音乐: 'music', 歌曲: 'music', 链接: 'link', 分享: 'link', 定位: 'location', 位置: 'location', 语音: 'voice', 语音消息: 'voice' };
+const CARD_LABELS = { transfer: '转账', redpacket: '红包', music: '音乐', link: '链接', location: '定位', voice: '语音' };
+// 语音前面可以带时长：12″、12"、12秒、12s
+const VOICE_LENGTH_RE = /^(\d{1,3})\s*(?:″|"|”|''|秒钟?|s|sec)$/i;
 const CARD_STATES = {
     transfer: { 已收款: '已收款', 已接收: '已收款', 已被接收: '已收款', 已退还: '已退还', 已退回: '已退还', 已被退还: '已退还' },
     redpacket: { 已领取: '已领取', 已被领取: '已领取', 已领: '已领取', 已拆开: '已领取' },
@@ -143,11 +145,18 @@ export function parseAmount(text) {
     return Number.isFinite(n) && n > 0 && n < 1e12 ? n.toFixed(2) : '';
 }
 
+/** 一段话念出来大概几秒：一秒四个字上下，最短 1 秒，最长按 60 秒算（微信语音的上限）。 */
+export function voiceSeconds(text) {
+    const spoken = String(text ?? '').replace(/[\s\p{P}\p{S}]/gu, '').length;
+    return Math.min(60, Math.max(1, Math.ceil(spoken / 4)));
+}
+
 /**
- * 卡片消息：[转账：金额｜备注] [红包：祝福语｜金额] [音乐：歌名｜歌手] [链接：标题｜说明]。
+ * 卡片消息：[转账：金额｜备注] [红包：祝福语｜金额] [音乐：歌名｜歌手] [链接：标题｜说明] [定位：地点｜地址] [语音：说的话]。
  * 处理过的转账 / 红包在最后多一个字段：｜已收款、｜已退还、｜已领取。
- * @returns {{kind: 'transfer'|'redpacket'|'music'|'link', amount: string, title: string, note: string, state: string} | null}
- *   amount 是两位小数的金额（认不出数字时为空）；title 是歌名 / 链接标题 / 认不出数字的金额原文；note 是备注、祝福语、歌手或说明。
+ * @returns {{kind: 'transfer'|'redpacket'|'music'|'link'|'location'|'voice', amount: string, title: string, note: string, state: string, seconds?: number} | null}
+ *   amount 是两位小数的金额（认不出数字时为空）；title 是歌名 / 链接标题 / 地点 / 语音里说的话 / 认不出数字的金额原文；
+ *   note 是备注、祝福语、歌手、说明或地址；seconds 只有语音有，是时长（没写就按字数估）。
  */
 export function parseCard(text) {
     const m = String(text ?? '').trim().match(CARD_RE);
@@ -159,6 +168,12 @@ export function parseCard(text) {
     if (states && fields.length > 1 && states[fields.at(-1)]) state = states[fields.pop()];
     const rest = fields.filter(Boolean);
     if (!rest.length) return null;
+    if (kind === 'voice') {
+        const length = rest.length > 1 ? rest[0].match(VOICE_LENGTH_RE) : null;
+        const said = (length ? rest.slice(1) : rest).join(' ');
+        const seconds = length ? Math.min(60, Math.max(1, Number(length[1]))) : voiceSeconds(said);
+        return { kind, amount: '', title: said, note: '', state: '', seconds };
+    }
     if (kind === 'transfer' || kind === 'redpacket') {
         // 转账金额在前，红包金额在后；模型写反了也认
         const order = kind === 'transfer' ? rest.map((_, i) => i) : rest.map((_, i) => i).reverse();

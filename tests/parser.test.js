@@ -5,6 +5,7 @@ import {
     addMinutes,
     appendLines,
     buildMyLines,
+    voiceSeconds,
     buildPhoneBlock,
     knownContacts,
     normalizeTime,
@@ -209,7 +210,7 @@ test('卡片：不是整条消息、内容是空的、别的方括号都不算',
     assert.equal(cards.parseCard('给你[转账：520]'), null);
     assert.equal(cards.parseCard('[转账：]'), null);
     assert.equal(cards.parseCard('[转账：｜已收款]'), null);
-    assert.equal(cards.parseCard('[语音：你好]'), null);
+    assert.equal(cards.parseCard('[视频通话：你好]'), null);
     assert.equal(cards.parseCard('[图片：一只猫]'), null);
     assert.equal(parseLines('[23:01] A：[图片：一只猫]')[0].card, undefined);
     assert.equal(parseLines('[23:01] A：[转账：520]')[0].card.amount, '520.00');
@@ -379,4 +380,35 @@ test('时间参数：只认 HH:MM', () => {
     assert.equal(normalizeTime('24:00'), '');
     assert.equal(normalizeTime('晚上'), '');
     assert.equal(normalizeTime(''), '');
+});
+
+test('定位卡片：地点和地址；只写地点也行', () => {
+    assert.deepEqual(cards.parseCard('[定位：星巴克（万象城店）｜深南大道 1881 号]'), { kind: 'location', amount: '', title: '星巴克（万象城店）', note: '深南大道 1881 号', state: '' });
+    assert.deepEqual(cards.parseCard('【位置:老地方】'), { kind: 'location', amount: '', title: '老地方', note: '', state: '' });
+    assert.equal(cards.formatCard({ kind: 'location', title: '人民公园 北门', note: '', state: '' }), '[定位：人民公园 北门]');
+    assert.equal(cards.formatCard({ kind: 'location', title: '家', note: '幸福里 3 栋', state: '' }), '[定位：家｜幸福里 3 栋]');
+    assert.equal(cards.parseCard('[定位：]'), null);
+});
+
+test('语音：方括号里是说的话；时长没写就按字数估，写了就用写的', () => {
+    const v = cards.parseCard('[语音：你到哪了，我在楼下等你半天了]');
+    assert.deepEqual([v.kind, v.title, v.seconds], ['voice', '你到哪了，我在楼下等你半天了', 4]);
+    assert.deepEqual([cards.parseCard('[语音：12″｜等会儿再说]').title, cards.parseCard('[语音：12″｜等会儿再说]').seconds], ['等会儿再说', 12]);
+    assert.equal(cards.parseCard('[语音消息：8秒｜嗯]').seconds, 8);
+    assert.equal(cards.parseCard('[语音：999s｜很长]').seconds, 60);
+    // 说的话本身是个数字时不当成时长
+    assert.deepEqual([cards.parseCard('[语音：12秒]').title, cards.parseCard('[语音：12秒]').seconds], ['12秒', 1]);
+    assert.equal(cards.formatCard({ kind: 'voice', title: '在吗]｜出来', note: '', state: '' }), '[语音：在吗 出来]');
+    assert.equal(voiceSeconds(''), 1);
+    assert.equal(voiceSeconds('嗯。'), 1);
+    assert.equal(voiceSeconds('一二三四五'), 2);
+    assert.equal(voiceSeconds('啊'.repeat(500)), 60);
+    // 混在文字里的不算卡片
+    assert.equal(cards.parseCard('我发了条[语音：在吗]'), null);
+});
+
+test('回复里的语音和定位照常是消息；语音可以连发', () => {
+    const { lines } = parseReply('[23:00] 斯长留：[语音：到了]\n[23:00] 斯长留：[语音：你下来]\n[23:01] 斯长留：[定位：小区东门｜门卫室旁边]', { contact: '斯长留' });
+    assert.deepEqual(lines.map((l) => l.card?.kind), ['voice', 'voice', 'location']);
+    assert.deepEqual(lines.map((l) => l.text), ['[语音：到了]', '[语音：你下来]', '[定位：小区东门｜门卫室旁边]']);
 });

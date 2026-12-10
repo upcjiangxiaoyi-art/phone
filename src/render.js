@@ -14,7 +14,7 @@ export function blockState(message, blockIndex) {
     let floor = floorStates.get(message);
     if (!floor) floorStates.set(message, (floor = new Map()));
     let st = floor.get(blockIndex);
-    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map() }));
+    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map(), voices: new Map() }));
     return st;
 }
 
@@ -100,7 +100,37 @@ function imageBubble(line, { st, pool, canGenerate }) {
     return box;
 }
 
-const CARD_ICONS = { transfer: '¥', redpacket: '🧧', music: '♪', link: '🔗' };
+const CARD_ICONS = { transfer: '¥', redpacket: '🧧', music: '♪', link: '🔗', location: '📍' };
+const CARD_FOOTS = { music: '音乐', link: '链接', location: '位置' };
+const VOICE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><path d="M10 8.2a5.4 5.4 0 0 1 0 7.6"/><path d="M13.6 5a10 10 0 0 1 0 14"/></svg>';
+
+/**
+ * 语音条：只显示时长，说了什么要点「转文字」才看得到。
+ * @param {object} o
+ * @param {boolean} o.open 文字现在是不是展开的
+ * @param {number|null} o.index 这条消息在线程里的行号；还在流式预览里的没有行号，不能点
+ */
+function voiceBubble(line, { open, index }) {
+    const { title, seconds } = line.card;
+    const wrap = el('div', 'stphone-voice-wrap');
+    const bar = el('div', 'stphone-bubble stphone-voice');
+    bar.style.setProperty('--stphone-voice-len', String(seconds));
+    const wave = el('span', 'stphone-voice-wave');
+    wave.innerHTML = VOICE_ICON;
+    bar.append(wave, el('span', 'stphone-voice-sec', `${seconds}″`));
+    const text = el('div', 'stphone-voice-text', title);
+    text.hidden = !open;
+    wrap.append(bar, text);
+    if (index !== null) {
+        const toggle = el('button', 'stphone-voice-toggle', open ? '收起' : '转文字');
+        toggle.type = 'button';
+        toggle.dataset.voiceLine = String(index);
+        bar.dataset.voiceLine = String(index);
+        bar.title = '点一下转文字';
+        wrap.append(toggle);
+    }
+    return wrap;
+}
 
 /**
  * 转账 / 红包 / 音乐 / 链接的卡片气泡。
@@ -115,7 +145,7 @@ function cardBubble(line, { mine, app, index, actionable }) {
     const wechat = /微信|wechat/i.test(app);
     let head = title;
     let sub = note;
-    let foot = kind === 'music' ? '音乐' : '链接';
+    let foot = CARD_FOOTS[kind] ?? '';
     const canAct = actionable && !mine && !state;
     if (kind === 'transfer') {
         head = amount ? `¥${amount}` : title;
@@ -150,6 +180,8 @@ function cardBubble(line, { mine, app, index, actionable }) {
         box.dataset.cardAct = 'open';
         box.dataset.cardLine = String(index);
     }
+    // 定位：下面垫一小块示意地图
+    if (kind === 'location') box.append(el('div', 'stphone-card-map'));
     box.append(el('div', 'stphone-card-foot', foot));
     return box;
 }
@@ -183,7 +215,8 @@ function textBubble(text, names, userName) {
     return bubble;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [] }) {
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null }) {
+    const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
     for (const [index, line] of lines.entries()) {
@@ -203,6 +236,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         if (!mine && showNames) wrap.append(el('div', 'stphone-name', line.sender));
         let bubble;
         if (line.image) bubble = imageBubble(line, images ?? {});
+        else if (line.card?.kind === 'voice') bubble = voiceBubble(line, { open: voices?.get(index) ?? voiceOpen, index: voices ? index : null });
         else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index, actionable });
         else bubble = textBubble(line.text, names, userName);
         if (line.time && !line.image) bubble.title = line.time;
@@ -239,7 +273,7 @@ function paintPanel(root, mesId, message, block) {
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
     const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names });
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
@@ -329,6 +363,8 @@ function sendOnEnter() {
 
 // 输入框旁边的「＋」：发图片、转账、红包、音乐、链接。后四种每种两个格子，第二个可以不填。
 const COMPOSE = [
+    { kind: 'voice', label: '语音', icon: '🎤', first: '说的话（对方听到的内容）', second: '' },
+    { kind: 'location', label: '定位', icon: '📍', first: '地点', second: '详细地址（可不写）' },
     { kind: 'transfer', label: '转账', icon: '¥', first: '金额', second: '备注（可不写）', money: true },
     { kind: 'redpacket', label: '红包', icon: '🧧', first: '金额', second: '祝福语（可不写）', money: true },
     { kind: 'music', label: '音乐', icon: '♪', first: '歌名', second: '歌手（可不写）' },
@@ -470,6 +506,8 @@ function buildTray(send, members, mention, sendPhoto) {
         }
         a.placeholder = item.first;
         b.placeholder = item.second;
+        // 语音只有一栏
+        b.hidden = !item.second;
         if (item.money) a.inputMode = 'decimal';
         const error = el('div', 'stphone-tray-error');
         const ok = el('button', 'stphone-tray-ok', `发${item.label}`);
@@ -589,7 +627,7 @@ function buildPanel(mesId, message, block) {
         });
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
-        plus.title = '图片、转账、红包、音乐、链接';
+        plus.title = '图片、语音、定位、转账、红包、音乐、链接';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
         // user 自己发起的对话记在 user 楼层里，那里没有重 roll
@@ -633,6 +671,15 @@ function buildPanel(mesId, message, block) {
         // 群聊里点别人的名字 = @他
         const who = e.target.closest('.stphone-name');
         if (who && mention && root.classList.contains('stphone--group') && !root.classList.contains('stphone--frozen')) mention(who.textContent);
+        // 语音转文字：旧楼也能点，只是展开收起，不改正文
+        const voice = e.target.closest('[data-voice-line]');
+        if (voice) {
+            const wrap = voice.closest('.stphone-voice-wrap');
+            const said = wrap.querySelector('.stphone-voice-text');
+            said.hidden = !said.hidden;
+            wrap.querySelector('.stphone-voice-toggle').textContent = said.hidden ? '转文字' : '收起';
+            blockState(message, block.index).voices.set(Number(voice.dataset.voiceLine), !said.hidden);
+        }
         const act = e.target.closest('[data-card-act]');
         if (act) handlers.onCard(message, block.index, Number(act.dataset.cardLine), act.dataset.cardAct);
     });
