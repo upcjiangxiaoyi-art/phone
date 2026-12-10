@@ -1,7 +1,8 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
 import { lookNames, splitNames } from './compose.js';
-import { ME, UNSEEN, findPhoneBlocks, formatLine, isLocalImageUrl, isMine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
+import { formatComment, parseFeed } from './feed.js';
+import { ME, UNSEEN, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
@@ -59,7 +60,7 @@ function recentStory(ctx, mesId, block, count) {
         // 本线程单独给，原位置只留一句说明
         const text = (i === mesId
             ? replaceBlocks(src, (b) => (b.index === block.index
-                ? `（{{user}} 在这时拿起手机，用${b.app}和${b.contact || '对方'}聊天，内容见下方线程）`
+                ? (isFeedBlock(b) ? `（{{user}} 在这时拿起手机刷${b.app}，看到的内容见下方）` : `（{{user}} 在这时拿起手机，用${b.app}和${b.contact || '对方'}聊天，内容见下方线程）`)
                 : src.slice(b.start, b.end)))
             : src).trim();
         if (text) parts.unshift(`${m.name}：${stripImageUrls(text)}`);
@@ -155,6 +156,93 @@ export async function buildMessages(mesId, blockIndex) {
         lines,
         // 群名不是人：没写名字的行算最近说话的那个成员
         replyAs: group ? (speakers.at(-1) ?? roster[0] ?? contact) : contact,
+        photos,
+        messages: [
+            { role: 'system', content: system.filter(Boolean).join('\n\n') },
+            { role: 'user', content: user.filter(Boolean).join('\n\n') },
+        ],
+    };
+}
+
+/** 朋友圈里好友来点赞、评论时用的预设。 */
+export const FEED_PRESET = `你在一段互动小说里负责写手机【{{app}}】里的互动：别人给一条动态点的赞、写的评论。动态和评论里发送者为"我"的都是 {{user}} 自己发的。
+
+要求：
+1. 只写别人的赞和评论。绝对不要替"我"或 {{user}} 点赞、评论、回复。
+2. 谁会出现：只有剧情里认识发这条动态的人、此刻刷得到并且真的会有反应的人。人设、关系、语气严格贴合角色卡、世界书和最近剧情；不认识的人不要编出来凑数，关系不好、正在忙、不爱玩手机的人可以不出现。
+3. 像真人在朋友圈里留言：口语、很短，一条评论一句话，可以调侃、起哄、阴阳怪气、装没看见。不要旁白、动作、心理描写，不给内容加引号。
+4. 输出格式，每项单独一行，都不写时间：
+   赞：名字、名字　　　　　　　（这次新点赞的人；没有就不写这一行）
+   名字：评论内容
+   名字 回复 被回复的人：评论内容　（回复 {{user}} 写成：名字 回复 我：评论内容）
+5. 已经有的赞和评论不要重复。除了这些行，不要输出任何别的文字、标签或解释。`;
+
+/**
+ * 朋友圈里一条动态需要别人回应时（user 刚发的动态、user 刚写的评论）拼 prompt。
+ * @returns {Promise<{messages: {role: string, content: string}[], block: object, post: object, photos: string[]}>}
+ *   photos：user 这条动态里模型还没看过的配图地址（开着识图时才有）
+ */
+export async function buildFeedMessages(mesId, blockIndex, postIndex) {
+    const ctx = getContext();
+    const settings = getSettings();
+    const message = ctx.chat[mesId];
+    const block = findPhoneBlocks(message?.mes)[blockIndex];
+    const post = block && parseFeed(block.body).posts[postIndex];
+    if (!post) throw new Error('找不到这条动态，可能正文被改过了');
+    const isMe = (name) => name === ME || name === ctx.name1;
+    const mine = isMe(post.sender);
+
+    const fill = (text) => ctx.substituteParams(String(text ?? '').replaceAll('{{app}}', block.app));
+    const fields = ctx.getCharacterCardFields?.() ?? {};
+    const system = [fill(FEED_PRESET)];
+    if (settings.includeCard) {
+        const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
+            .filter(Boolean)
+            .join('\n\n');
+        system.push(section('角色卡', card && `${ctx.name2 ? `角色名：${ctx.name2}\n` : ''}${card}`));
+        system.push(section('user设定', fields.persona && `名字：${ctx.name1}\n${fields.persona}`));
+    }
+    if (settings.includeWorldInfo) system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields)));
+
+    const photos = settings.visionEnabled && mine
+        ? post.images.filter((image) => image.desc === UNSEEN && isLocalImageUrl(image.url)).map((image) => image.url).slice(-3)
+        : [];
+    const detail = [
+        `发布者：${mine ? `我（${ctx.name1}）` : post.sender}`,
+        post.time && `时间：${post.time}`,
+        `文字：${post.text || '（没写字）'}`,
+        ...post.images.map((image) => `配图：${image.desc === UNSEEN ? '（见附图）' : image.desc}`),
+        post.location && `位置：${post.location}`,
+        post.likes.length && `已有的赞：${post.likes.join('、')}`,
+        post.comments.length && `已有的评论：\n${post.comments.map(formatComment).join('\n')}`,
+    ].filter(Boolean).join('\n');
+
+    // user 手机里聊过的人，给模型提个醒：谁是 user 的好友
+    const friends = knownContacts(ctx.chat.slice(0, mesId + 1).map((m) => m.mes), ctx.name1, 12).filter((c) => !c.members.length).map((c) => c.contact);
+    if (ctx.name2 && !ctx.groupId && !friends.includes(ctx.name2)) friends.unshift(ctx.name2);
+    const lastComment = post.comments.at(-1);
+    let ask;
+    if (lastComment && isMe(lastComment.sender)) {
+        const to = lastComment.to || (mine ? '' : post.sender);
+        ask = to
+            ? `"我"刚在这条动态下面${lastComment.to ? `回复了${to}` : '评论了'}。写出接下来的回应：通常是${to}回"我"一句（写成 ${to} 回复 我：内容），别人想插话也可以，一共不超过 3 条。${to}此刻不会回的话，可以只写别人的，或者只写一行新的赞。`
+            : '"我"刚在自己这条动态下面补了一句。写出好友们接下来的回应，一共不超过 3 条，也可以只是多了几个赞。';
+    } else if (mine) {
+        ask = `这是"我"刚发的动态。写出接下来一段时间里好友们的反应：谁点了赞，谁评论了什么（1～4 条评论，好友之间也可以互相回复）。${friends.length ? `\n{{user}} 的手机里聊过的人有：${friends.join('、')}。只是提醒你有这些人，不是每个人都要出现；设定和剧情里别的熟人也可以出现。` : ''}`;
+    } else {
+        ask = '写出这条动态下面接下来新出现的赞和评论，一共不超过 3 条评论。';
+    }
+    if (photos.length) {
+        ask += `\n这条动态的配图有 ${photos.length} 张，按顺序附在这条消息后面。先为每张图单独写一行 [识图：用一两句话客观描述图里看得到的内容]，再写赞和评论；评论要像这些人真的看到了图一样。`;
+    }
+    const user = [
+        section('最近剧情', fill(recentStory(ctx, mesId, block, Number(settings.recentFloors) || 0))),
+        section('这条动态', detail),
+        fill(ask),
+    ];
+    return {
+        block,
+        post,
         photos,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },

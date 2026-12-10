@@ -16,7 +16,7 @@
     --stphone-danger: #c0392b;
     --stphone-radius: 14px;
     --stphone-width: 360px;
-    --stphone-max-height: 26em;
+    --stphone-max-height: 34em;
 
     display: flex;
     flex-direction: column;
@@ -122,7 +122,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.45em;
-    max-height: var(--stphone-max-height);
+    /* 最高多高在设置的「面板高度」里选；再高也不超过屏幕 */
+    max-height: min(var(--stphone-max-height), 80vh);
     padding: 0.7em 0.7em;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -791,11 +792,251 @@ img.stphone-zoom {
 }
 
 .stphone--frozen .stphone-body {
-    max-height: calc(var(--stphone-max-height) * 0.7);
+    max-height: min(calc(var(--stphone-max-height) * 0.85), 80vh);
+}
+
+:root[data-stphone-height="compact"] .stphone {
+    --stphone-max-height: 26em;
+}
+
+:root[data-stphone-height="tall"] .stphone {
+    --stphone-max-height: 46em;
+}
+
+:root[data-stphone-height="full"] .stphone .stphone-body {
+    max-height: none;
 }
 
 .stphone--frozen {
     opacity: 0.92;
+}
+
+/* 朋友圈：一条条动态，头像在左，下面挂着赞和评论 */
+.stphone--feed {
+    --stphone-feed-name: var(--stphone-at);
+}
+
+.stphone--feed .stphone-body {
+    gap: 0;
+    padding: 0 0.8em;
+    background: var(--stphone-in-bg);
+    color: var(--stphone-in-text);
+}
+
+.stphone-post {
+    display: flex;
+    gap: 0.6em;
+    padding: 0.8em 0;
+}
+
+.stphone-post + .stphone-post {
+    border-top: 1px solid var(--stphone-border);
+}
+
+.stphone-avatar {
+    position: relative;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 2.6em;
+    height: 2.6em;
+    overflow: hidden;
+    border-radius: 6px;
+    background: hsl(var(--stphone-avatar-hue, 210) 38% 62%);
+    color: #ffffff;
+    font-weight: bold;
+    line-height: 1;
+}
+
+.stphone .stphone-avatar img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    margin: 0;
+    border-radius: 0;
+    object-fit: cover;
+}
+
+.stphone-post-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 0.35em;
+    min-width: 0;
+}
+
+.stphone-post-name {
+    color: var(--stphone-feed-name);
+    font-weight: 600;
+}
+
+.stphone-post-text {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.stphone-post-photos {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.stphone .stphone-post-photos .stphone-photo {
+    padding: 0;
+    border-radius: 6px;
+    background: none;
+}
+
+.stphone .stphone-post-photos .stphone-photo img {
+    max-height: 15em;
+    border-radius: 6px;
+}
+
+.stphone .stphone-post-photos .stphone-photo--empty {
+    padding: 0.5em 0.7em;
+    background: var(--stphone-bg);
+}
+
+.stphone-post-photos--many .stphone-photo {
+    flex: 0 1 calc(50% - 2px);
+}
+
+.stphone .stphone-post-photos--many .stphone-photo img {
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
+}
+
+.stphone-post-loc {
+    color: var(--stphone-feed-name);
+    font-size: 0.82em;
+}
+
+.stphone-post-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5em;
+    min-height: 1.6em;
+    color: var(--stphone-muted);
+    font-size: 0.8em;
+}
+
+.stphone-post-actions {
+    display: flex;
+    gap: 0.4em;
+}
+
+.stphone .stphone-post-act {
+    margin: 0;
+    padding: 0.15em 0.6em;
+    border: 0;
+    border-radius: 4px;
+    background: var(--stphone-bg);
+    color: var(--stphone-feed-name);
+    font: inherit;
+    cursor: pointer;
+}
+
+.stphone .stphone-post-act--on {
+    color: var(--stphone-danger);
+}
+
+.stphone-post-social {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2em;
+    padding: 0.4em 0.6em;
+    border-radius: 4px;
+    background: var(--stphone-bg);
+    font-size: 0.92em;
+}
+
+.stphone-post-likes {
+    color: var(--stphone-feed-name);
+    overflow-wrap: anywhere;
+}
+
+.stphone-post-likes:not(:last-child) {
+    padding-bottom: 0.25em;
+    border-bottom: 1px solid var(--stphone-border);
+}
+
+.stphone-post-comment {
+    overflow-wrap: anywhere;
+}
+
+.stphone-post-comment[data-reply-to] {
+    cursor: pointer;
+}
+
+.stphone-post-comment--open::after {
+    content: "▍";
+    opacity: 0.5;
+}
+
+.stphone-post-who {
+    color: var(--stphone-feed-name);
+    font-weight: 600;
+}
+
+.stphone-post-wait {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.stphone .stphone-post-wait .stphone-bubble {
+    padding: 0.35em 0;
+    background: none;
+}
+
+.stphone .stphone-feed-stop {
+    margin: 0;
+    padding: 0 0.5em;
+    border: 0;
+    background: none;
+    color: var(--stphone-muted);
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+}
+
+.stphone--feed .stphone-error {
+    align-self: flex-start;
+}
+
+.stphone-foot[hidden] {
+    display: none;
+}
+
+/* 发朋友圈的弹窗：选照片那一行 */
+.stphone-compose-photo {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.stphone-compose-pick.menu_button {
+    margin: 0;
+    padding: 3px 10px;
+    width: auto;
+    font-size: 0.9em;
+}
+
+.stphone-compose-pick[hidden],
+.stphone-compose-thumb[hidden] {
+    display: none;
+}
+
+.stphone-compose-thumb {
+    max-width: 6em;
+    max-height: 6em;
+    border-radius: 6px;
 }
 
 @media (prefers-reduced-motion: reduce) {

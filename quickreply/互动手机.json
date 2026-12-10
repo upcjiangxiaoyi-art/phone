@@ -158,7 +158,26 @@
       "executeOnNewChat": false,
       "executeBeforeGeneration": false,
       "automationId": ""
+    },
+    {
+      "id": 9,
+      "icon": "fa-camera-retro",
+      "showLabel": true,
+      "label": "朋友圈",
+      "title": "发一条朋友圈：写文字、配照片或让 AI 画一张，好友们会来点赞评论。输入框里已经打了字的话，先填进去。",
+      "message": "/moment",
+      "contextList": [],
+      "preventAutoExecute": true,
+      "isHidden": false,
+      "executeOnStartup": false,
+      "executeOnUser": false,
+      "executeOnAi": false,
+      "executeOnChatChange": false,
+      "executeOnGroupMemberDraft": false,
+      "executeOnNewChat": false,
+      "executeBeforeGeneration": false,
+      "automationId": ""
     }
   ],
-  "idIndex": 8
+  "idIndex": 9
 }

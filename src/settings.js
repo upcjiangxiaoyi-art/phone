@@ -54,6 +54,8 @@ export const defaults = Object.freeze({
     voiceShowText: false, // 语音直接显示文字，不用点「转文字」
     composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不发，放进输入框让 user 接着写
     composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
+    momentReply: 'phone', // 发朋友圈以后：phone 好友们直接来点赞评论 / story 交给主 AI 接着写 / none 放进输入框（记住上次选的）
+    panelHeight: 'standard', // 面板里消息区最高多高：compact 矮 / standard 标准 / tall 高 / full 全部展开不滚动
     speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
     visionEnabled: true, // user 发的图片交给回短信的模型看（要多模态模型）；关掉就靠 user 自己写的说明
 });
@@ -86,6 +88,7 @@ export function saveSettings() {
 
 export function applySkin() {
     document.documentElement.dataset.stphoneSkin = getSettings().skin || 'light';
+    document.documentElement.dataset.stphoneHeight = getSettings().panelHeight || 'standard';
 }
 
 
@@ -154,7 +157,7 @@ const HTML = `
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_import_qr"><i class="fa-solid fa-bolt"></i><span>一键导入快捷回复</span></div>
       </div>
-      <small>在输入框上方加一排按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色；还有语音、定位、红包、转账、歌曲、链接，点了填一下就发。发出去就是一段手机对话。用不上的按钮可以在 Quick Reply 设置里删掉。不用按钮也行，输入框里打 <code>/phone</code>。</small>
+      <small>在输入框上方加一排按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色；还有语音、定位、红包、转账、歌曲、链接，点了填一下就发，发出去就是一段手机对话；「朋友圈」发一条动态，好友们会来点赞评论。用不上的按钮可以在 Quick Reply 设置里删掉。不用按钮也行，输入框里打 <code>/phone</code> 或 <code>/moment</code>。插件更新后再点一次就是更新到新版。</small>
       <label>发出去以后
         <select class="text_pole" data-k="composeReply">
           <option value="phone">对方直接在手机里回我（用回短信的 API）</option>
@@ -280,6 +283,15 @@ const HTML = `
           <option value="dark">深色</option>
         </select>
       </label>
+      <label>面板高度
+        <select class="text_pole" data-k="panelHeight">
+          <option value="compact">矮一点</option>
+          <option value="standard">标准（默认）</option>
+          <option value="tall">高一点</option>
+          <option value="full">全部展开，不在面板里滚动</option>
+        </select>
+      </label>
+      <small>消息多了面板里会滚动，这里选最高能到多高（不会超过屏幕）。旧楼和只读的面板会比这个矮一点。</small>
       <small>想自己调色，在酒馆「自定义 CSS」里覆盖 .stphone 上的 --stphone-* 变量即可。</small>
     </div>
   </div>
@@ -394,7 +406,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         qrBtn.classList.add('disabled');
         try {
             if (await onImportQuickReplies?.()) {
-                toastr?.success('快捷回复「互动手机」已导入并全局启用，输入框上方多了一排按钮：发消息、发给TA、语音、定位、红包、转账、歌曲、链接。', '互动手机', { timeOut: 8000 });
+                toastr?.success('快捷回复「互动手机」已导入并全局启用，输入框上方多了一排按钮：发消息、发给TA、语音、定位、红包、转账、歌曲、链接、朋友圈。', '互动手机', { timeOut: 8000 });
             }
         } catch (err) {
             toastr?.error(String(err?.message ?? err), '互动手机：导入快捷回复失败', { timeOut: 10000 });

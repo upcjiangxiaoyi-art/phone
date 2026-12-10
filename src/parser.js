@@ -10,6 +10,13 @@ const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 const IMAGE_RE = /^[[【]\s*(?:图片|照片|image)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
 const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
 
+// 正文里任意位置的图片记号（不要求独占一条消息），朋友圈的配图用
+const IMAGE_TOKEN_RE = /[[【]\s*(?:图片|照片|image)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?/gi;
+
+// 朋友圈这类"动态流"的 app：一条条动态，下面挂着赞和评论，不是一问一答的聊天
+const FEED_STRICT_RE = /朋友圈|moments|qq\s*空间|qzone/i;
+const FEED_LOOSE_RE = /^(?:空间|动态|说说|微博|weibo|小红书|ins|instagram|推特|twitter)$/i;
+
 // 卡片消息：转账 / 红包 / 音乐 / 链接 / 定位 / 语音。整条消息只写一个方括号，字段用 ｜ 隔开，处理结果接在最后一个字段。
 const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享|定位|位置|语音|语音消息)\s*[:：]\s*([^\]】]*?)\s*[\]】]$/;
 const CARD_KINDS = { 转账: 'transfer', 红包: 'redpacket', 音乐: 'music', 歌曲: 'music', 链接: 'link', 分享: 'link', 定位: 'location', 位置: 'location', 语音: 'voice', 语音消息: 'voice' };
@@ -81,6 +88,19 @@ export function splitMentions(text, names = [], meNames = []) {
 }
 
 /**
+ * 这个 app 是不是朋友圈这类动态流。
+ * 微博、小红书这些也能私信：写了 contact 的当聊天，没写的才当动态流。
+ */
+export function isFeedApp(app, contact = '') {
+    const name = String(app ?? '').trim();
+    return FEED_STRICT_RE.test(name) || (!String(contact ?? '').trim() && FEED_LOOSE_RE.test(name));
+}
+
+export function isFeedBlock(block) {
+    return !!block && isFeedApp(block.app, block.contact);
+}
+
+/**
  * 找出正文里所有闭合的 <phone> 块。没闭合的（比如还在流式输出）不算。
  */
 export function findPhoneBlocks(text) {
@@ -124,6 +144,23 @@ export function formatImage(desc, url = '') {
     const clean = String(desc ?? '').replace(/[\]】\r\n]+/g, ' ').trim();
     const link = url ? `(${encodeURI(url).replace(/\(/g, '%28').replace(/\)/g, '%29')})` : '';
     return `[图片：${clean}]${link}`;
+}
+
+/**
+ * 一段文字里所有的图片记号，不管是不是独占一条消息。
+ * @returns {{start: number, end: number, desc: string, url: string}[]}
+ */
+export function findImages(text) {
+    const out = [];
+    for (const m of String(text ?? '').matchAll(IMAGE_TOKEN_RE)) {
+        if (!m[1]) continue;
+        let url = m[2] ?? '';
+        try {
+            url = decodeURI(url);
+        } catch { /* 不是合法编码就原样用 */ }
+        out.push({ start: m.index, end: m.index + m[0].length, desc: m[1], url });
+    }
+    return out;
 }
 
 /** 只显示存在酒馆本地的图，AI 自己编的外链不加载。 */
@@ -282,6 +319,11 @@ export function setImageUrl(text, blockIndex, desc, url) {
         rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
         return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
     }
+    // 不是整条消息的图片（朋友圈的配图单独一行、没有发送者）：直接按记号找
+    for (const block of order) {
+        const hit = findImages(block.body).find((t) => t.desc === desc && !isLocalImageUrl(t.url));
+        if (hit) return src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url) + src.slice(block.bodyStart + hit.end);
+    }
     return null;
 }
 
@@ -297,7 +339,11 @@ export function setImageDesc(text, blockIndex, url, desc) {
     if (!block) return null;
     const rows = block.body.split('\n');
     const at = rows.findIndex((row) => parseLine(row)?.image?.url === url);
-    if (at < 0) return null;
+    if (at < 0) {
+        // 朋友圈的配图：单独一行，没有发送者
+        const hit = findImages(block.body).find((t) => t.url === url);
+        return hit ? src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url) + src.slice(block.bodyStart + hit.end) : null;
+    }
     const line = parseLine(rows[at]);
     rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
     return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
@@ -391,7 +437,7 @@ export function buildMyLines(input, threadLines) {
         .map((text) => ({ type: 'msg', time, sender: ME, text }));
 }
 
-function stripWrappers(raw) {
+export function stripWrappers(raw) {
     let s = String(raw ?? '');
     s = s.replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     s = s.replace(/^[\s\S]*<\/(think|thinking|reasoning)\s*>/i, '');
@@ -527,7 +573,7 @@ export function knownContacts(texts, userName, limit = 8) {
         const blocks = findPhoneBlocks(texts[i]);
         for (let j = blocks.length - 1; j >= 0 && seen.size < limit; j--) {
             const b = blocks[j];
-            if (!isUserOwner(b.owner, userName) || !b.contact || seen.has(b.contact)) continue;
+            if (!isUserOwner(b.owner, userName) || !b.contact || isFeedBlock(b) || seen.has(b.contact)) continue;
             seen.set(b.contact, { contact: b.contact, app: b.app, members: b.members });
         }
     }

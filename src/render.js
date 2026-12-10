@@ -1,6 +1,7 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
-import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
+import { parseFeed } from './feed.js';
+import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
 import { getContext, getSettings } from './settings.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
@@ -14,7 +15,7 @@ export function blockState(message, blockIndex) {
     let floor = floorStates.get(message);
     if (!floor) floorStates.set(message, (floor = new Map()));
     let st = floor.get(blockIndex);
-    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map(), voices: new Map() }));
+    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map(), voices: new Map(), target: null, feedPost: -1 }));
     return st;
 }
 
@@ -26,7 +27,7 @@ export function resetFloorState(message) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {} };
+let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -93,7 +94,8 @@ function imageBubble(line, { st, pool, canGenerate }) {
     // 图片文件没了（或者地址是 AI 自己编的）就退回描述卡片
     img.onerror = card;
     img.onload = () => {
-        const body = box.closest('.stphone-body');
+        // 聊天里图片加载出来要跟着滚到底；朋友圈是从上往下看的，不动
+        const body = box.closest('.stphone:not(.stphone--feed) .stphone-body');
         if (body && body.scrollHeight - body.scrollTop - body.clientHeight < img.clientHeight + 80) scrollToEnd(body);
     };
     box.append(img);
@@ -257,6 +259,10 @@ function typingRow() {
 
 /** 重画消息区和状态，输入框不动（不丢焦点）。 */
 function paintPanel(root, mesId, message, block) {
+    if (root.classList.contains('stphone--feed')) {
+        paintFeed(root, mesId, message, block);
+        return;
+    }
     const ctx = getContext();
     const st = blockState(message, block.index);
     const lines = parseLines(block.body);
@@ -567,7 +573,267 @@ function buildTray(send, members, mention, sendPhoto) {
     return { tray, toggle };
 }
 
+// ───────── 朋友圈 ─────────
+
+/** 名字 -> 0~359 的色相：没有头像的人用首字加底色，同一个人每次颜色一样。 */
+function hueOf(name) {
+    let h = 0;
+    for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) % 360;
+    return h;
+}
+
+/** 酒馆里有这个人的头像就用：角色卡的头像，或者 user 当前人设的头像。 */
+function avatarUrl(name, mine) {
+    const ctx = getContext();
+    try {
+        if (typeof ctx.getThumbnailUrl !== 'function') return '';
+        if (mine) {
+            const id = Object.entries(ctx.powerUserSettings?.personas ?? {}).find(([, n]) => n === ctx.name1)?.[0];
+            return id ? ctx.getThumbnailUrl('persona', id) : '';
+        }
+        const who = ctx.characters?.find((c) => c.name === name);
+        return who?.avatar && who.avatar !== 'none' ? ctx.getThumbnailUrl('avatar', who.avatar) : '';
+    } catch {
+        return '';
+    }
+}
+
+function avatarNode(name, mine, pool) {
+    const box = el('div', 'stphone-avatar', [...String(name)][0] ?? '?');
+    box.style.setProperty('--stphone-avatar-hue', String(hueOf(name)));
+    const url = avatarUrl(name, mine);
+    if (!url) return box;
+    let img = pool?.get(url)?.pop();
+    if (!img) {
+        img = el('img');
+        img.alt = '';
+        img.decoding = 'async';
+        img.src = url;
+    }
+    // 头像文件没了就露出下面的首字
+    img.onerror = () => img.remove();
+    box.append(img);
+    return box;
+}
+
+/** 评论框（只有能回复的朋友圈有）：点「评论」或点某条评论才出来。 */
+const feedComposers = new WeakMap();
+
+function paintFeed(root, mesId, message, block) {
+    const ctx = getContext();
+    const st = blockState(message, block.index);
+    const { posts } = parseFeed(block.body);
+    const live = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
+    const body = root.querySelector('.stphone-body');
+    // 已经加载过的图片和头像留着复用，重画时不闪
+    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
+    const faces = new Map();
+    for (const img of body.querySelectorAll('.stphone-avatar img')) {
+        const key = img.getAttribute('src');
+        if (faces.has(key)) faces.get(key).push(img);
+        else faces.set(key, [img]);
+    }
+    const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
+    const isMe = (name) => name === ME || name === ctx.name1;
+    const show = (name) => (name === ME ? ctx.name1 || ME : name);
+    const who = (name) => el('span', 'stphone-post-who', show(name));
+    const commentNode = (c, { replyable }) => {
+        const row = el('div', 'stphone-post-comment');
+        row.append(who(c.sender));
+        if (c.to) row.append(' 回复 ', who(c.to));
+        row.append(`：${c.text}`);
+        if (c.open) row.classList.add('stphone-post-comment--open');
+        if (replyable && !isMe(c.sender)) {
+            row.dataset.replyTo = c.sender;
+            row.title = '点一下回复';
+        }
+        return row;
+    };
+
+    const nodes = posts.map((post) => {
+        const item = el('div', 'stphone-post');
+        item.dataset.post = String(post.index);
+        const main = el('div', 'stphone-post-main');
+        main.append(el('div', 'stphone-post-name', show(post.sender)));
+        if (post.text) main.append(el('div', 'stphone-post-text', post.text));
+        if (post.images.length) {
+            const photos = el('div', `stphone-post-photos${post.images.length > 1 ? ' stphone-post-photos--many' : ''}`);
+            for (const image of post.images) photos.append(imageBubble({ image }, images));
+            main.append(photos);
+        }
+        if (post.location) main.append(el('div', 'stphone-post-loc', `📍 ${post.location}`));
+
+        const meta = el('div', 'stphone-post-meta');
+        meta.append(el('span', 'stphone-post-time', post.time));
+        if (live) {
+            const liked = post.likes.some(isMe);
+            const actions = el('span', 'stphone-post-actions');
+            const like = el('button', `stphone-post-act${liked ? ' stphone-post-act--on' : ''}`, liked ? '♥ 已赞' : '♡ 赞');
+            like.type = 'button';
+            like.dataset.feedLike = '1';
+            const comment = el('button', 'stphone-post-act', '💬 评论');
+            comment.type = 'button';
+            comment.dataset.feedComment = '1';
+            actions.append(like, comment);
+            meta.append(actions);
+        }
+        main.append(meta);
+
+        const busy = !!st.pending && st.feedPost === post.index;
+        if (post.likes.length || post.comments.length || busy) {
+            const social = el('div', 'stphone-post-social');
+            if (post.likes.length) social.append(el('div', 'stphone-post-likes', `♡ ${post.likes.map(show).join('，')}`));
+            for (const c of post.comments) social.append(commentNode(c, { replyable: live }));
+            if (busy) {
+                for (const c of st.preview) social.append(commentNode(c, { replyable: false }));
+                const wait = el('div', 'stphone-post-wait stphone-typing');
+                const dots = el('span', 'stphone-bubble');
+                dots.append(el('i'), el('i'), el('i'));
+                const stop = el('button', 'stphone-feed-stop', '停止');
+                stop.type = 'button';
+                wait.append(dots, stop);
+                social.append(wait);
+            }
+            main.append(social);
+        }
+        if (st.error && !st.pending && st.feedPost === post.index) {
+            const err = el('div', 'stphone-error');
+            err.append(el('span', '', `没等到回应：${st.error}`));
+            const retry = el('button', 'stphone-retry', '重试');
+            retry.type = 'button';
+            err.append(retry);
+            main.append(err);
+        }
+        item.append(avatarNode(show(post.sender), isMe(post.sender), faces), main);
+        return item;
+    });
+    if (!posts.length) nodes.push(el('div', 'stphone-note', '还没有动态'));
+    body.replaceChildren(...nodes);
+
+    root.classList.toggle('stphone--busy', !!st.pending);
+    root.querySelector('.stphone-title').textContent = st.pending ? '有人正在评论…' : block.app;
+    feedComposers.get(root)?.sync(posts);
+}
+
+function buildFeedPanel(mesId, message, block) {
+    const ctx = getContext();
+    const st = blockState(message, block.index);
+    const canReply = isUserOwner(block.owner, ctx.name1);
+    const live = canReply && isLatestFloor(mesId);
+
+    const root = el('div', 'stphone stphone--feed');
+    root.dataset.app = block.app;
+    root.dataset.block = String(block.index);
+    if (canReply) root.dataset.canReply = '1';
+    if (!live) root.classList.add('stphone--frozen');
+
+    const head = el('div', 'stphone-head');
+    head.append(el('span', 'stphone-app', ''), el('span', 'stphone-title', block.app));
+    head.append(el('span', 'stphone-badge', live ? '' : (canReply ? '旧楼 · 只读' : '只读')));
+    root.append(head, el('div', 'stphone-body'));
+
+    // 评论对着哪条动态、回复谁
+    const openComposer = (post, to) => {
+        st.target = { post, to: to || '' };
+        feedComposers.get(root)?.sync();
+        feedComposers.get(root)?.focus();
+    };
+
+    if (live) {
+        const foot = el('div', 'stphone-foot stphone-feed-foot');
+        foot.hidden = true;
+        const host = el('div', 'stphone-input-host');
+        const shadow = host.attachShadow({ mode: 'open' });
+        const input = el('textarea', 'stphone-input');
+        input.setAttribute('part', 'input');
+        input.rows = 1;
+        input.value = st.draft;
+        shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
+        const cancel = el('button', 'stphone-plus stphone-feed-cancel', '×');
+        cancel.type = 'button';
+        cancel.title = '不评论了';
+        const send = el('button', 'stphone-send', '发送');
+        send.type = 'button';
+        foot.append(cancel, host, send);
+        root.append(foot);
+        if (!message.is_user) root.append(el('div', 'stphone-hint', '重 roll 这一楼会丢掉你在这里点的赞和评论'));
+
+        let known = [];
+        feedComposers.set(root, {
+            sync(posts) {
+                if (posts) known = posts;
+                const target = st.target && known[st.target.post] ? st.target : null;
+                foot.hidden = !target;
+                if (!target) return;
+                const poster = known[target.post].sender;
+                input.placeholder = target.to ? `回复 ${target.to}…` : `评论 ${poster === ME ? '自己的动态' : poster}…`;
+            },
+            focus() {
+                autosize(input);
+                input.focus();
+            },
+        });
+        const submit = () => {
+            const now = blockState(message, block.index);
+            if (now.pending || !now.target) return;
+            const text = input.value;
+            if (!text.trim()) return;
+            const { post, to } = now.target;
+            input.value = '';
+            now.draft = '';
+            now.target = null;
+            autosize(input);
+            foot.hidden = true;
+            handlers.onComment(message, block.index, post, text, to);
+        };
+        input.addEventListener('input', () => {
+            st.draft = input.value;
+            autosize(input);
+        });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && sendOnEnter()) {
+                e.preventDefault();
+                submit();
+            }
+        });
+        send.addEventListener('click', submit);
+        cancel.addEventListener('click', () => {
+            st.target = null;
+            foot.hidden = true;
+        });
+    }
+
+    root.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!(e.target instanceof Element)) return;
+        const card = e.target.closest('.stphone-photo[data-img-desc]');
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        const img = e.target.closest('.stphone-photo img');
+        if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
+        if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
+        if (e.target.closest('.stphone-feed-stop')) handlers.onStop(message, block.index);
+        const post = e.target.closest('.stphone-post');
+        if (!post || root.classList.contains('stphone--frozen') || !root.dataset.canReply) return;
+        const index = Number(post.dataset.post);
+        const now = blockState(message, block.index);
+        if (e.target.closest('[data-feed-like]')) handlers.onLike(message, block.index, index);
+        else if (now.pending) return;
+        else if (e.target.closest('[data-feed-comment]')) openComposer(index, '');
+        else {
+            const reply = e.target.closest('[data-reply-to]');
+            if (reply) openComposer(index, reply.dataset.replyTo);
+        }
+    });
+    for (const type of ['keydown', 'keyup', 'keypress']) {
+        root.addEventListener(type, (e) => e.stopPropagation());
+    }
+
+    paintFeed(root, mesId, message, block);
+    return root;
+}
+
 function buildPanel(mesId, message, block) {
+    if (isFeedBlock(block)) return buildFeedPanel(mesId, message, block);
     const ctx = getContext();
     const st = blockState(message, block.index);
     const canReply = isUserOwner(block.owner, ctx.name1);
@@ -761,7 +1027,7 @@ export function refreshPanel(message, blockIndex) {
     if (mesId < 0) return;
     const root = mesElement(mesId)?.querySelector(`.stphone[data-block="${blockIndex}"]`);
     const block = findPhoneBlocks(message.mes)[blockIndex];
-    if (!root || !block) {
+    if (!root || !block || isFeedBlock(block) !== root.classList.contains('stphone--feed')) {
         renderFloor(mesId);
         return;
     }
@@ -798,6 +1064,14 @@ function freezePanel(root) {
         if (sub?.textContent === '点一下拆开') sub.textContent = '未领取';
     });
     root.querySelector('.stphone-badge').textContent = '旧楼 · 只读';
+    // 朋友圈：赞和评论的按钮是跟着动态一起画的，重画一遍就没了
+    if (root.classList.contains('stphone--feed')) {
+        const mesId = Number(root.closest('.mes')?.getAttribute('mesid'));
+        const message = getContext().chat[mesId];
+        const st = message && blockState(message, Number(root.dataset.block));
+        if (st) st.target = null;
+        if (message) refreshPanel(message, Number(root.dataset.block));
+    }
 }
 
 /**

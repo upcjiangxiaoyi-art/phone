@@ -204,6 +204,136 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     return result;
 }
 
+/** 发朋友圈以后谁来回应。 */
+const MOMENT_MODES = [
+    ['phone', '好友们直接来点赞、评论'],
+    ['story', '交给主 AI 接着写剧情'],
+    ['none', '先放进输入框，我接着写正文'],
+];
+
+/**
+ * 弹出"发朋友圈"的小窗。
+ * @param {object} init
+ * @param {boolean} init.vision 开没开识图：没开的话配了照片要写一句照片里是什么
+ * @param {boolean} init.canDraw 开没开生图：开了才有"让 AI 画一张"
+ * @returns {Promise<{text: string, file: File|null, photoNote: string, imageDesc: string, location: string, reply: string} | null>}
+ */
+export async function askMoment({ text = '', location = '', reply = 'phone', vision = true, canDraw = false } = {}) {
+    const ctx = getContext();
+    const root = el('div', 'stphone-compose');
+    root.append(el('h3', '', '📷 发朋友圈'));
+
+    const textInput = el('textarea', 'text_pole');
+    textInput.rows = 4;
+    textInput.placeholder = '这一刻的想法…';
+    textInput.value = text;
+
+    const picker = el('input');
+    picker.type = 'file';
+    picker.accept = 'image/*';
+    picker.hidden = true;
+    const pick = el('button', 'menu_button stphone-compose-pick', '选一张照片');
+    pick.type = 'button';
+    const drop = el('button', 'menu_button stphone-compose-pick', '不要照片了');
+    drop.type = 'button';
+    drop.hidden = true;
+    const thumb = el('img', 'stphone-compose-thumb');
+    thumb.alt = '';
+    thumb.hidden = true;
+    const photoRow = el('div', 'stphone-compose-photo');
+    photoRow.append(thumb, pick, drop, picker);
+    const noteInput = el('input', 'text_pole');
+    noteInput.type = 'text';
+    noteInput.placeholder = '没开识图：好友看不到照片，只知道你写的这句话';
+    const noteField = field('照片里是什么', noteInput);
+    noteField.hidden = true;
+    const drawInput = el('input', 'text_pole');
+    drawInput.type = 'text';
+    drawInput.placeholder = '写下画面，比如：窗台上晒太阳的橘猫（可不写）';
+    const drawField = field('或者让 AI 画一张配图', drawInput);
+    drawField.hidden = !canDraw;
+    const placeInput = el('input', 'text_pole');
+    placeInput.type = 'text';
+    placeInput.placeholder = '可不写';
+    placeInput.value = location;
+    const replySelect = el('select', 'text_pole');
+    for (const [value, label] of MOMENT_MODES) {
+        const option = el('option', '', label);
+        option.value = value;
+        replySelect.append(option);
+    }
+    replySelect.value = replyMode(reply) || 'phone';
+
+    let file = null;
+    let preview = '';
+    const showPhoto = () => {
+        if (preview) URL.revokeObjectURL(preview);
+        preview = file ? URL.createObjectURL(file) : '';
+        thumb.hidden = !file;
+        if (file) thumb.src = preview;
+        else thumb.removeAttribute('src');
+        pick.textContent = file ? '换一张' : '选一张照片';
+        drop.hidden = !file;
+        noteField.hidden = !file || vision;
+        // 配了照片就不用再画了
+        drawField.hidden = !canDraw || !!file;
+    };
+    pick.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => {
+        file = picker.files?.[0] ?? null;
+        showPhoto();
+    });
+    drop.addEventListener('click', () => {
+        file = null;
+        picker.value = '';
+        showPhoto();
+    });
+
+    const error = el('div', 'stphone-compose-error');
+    root.append(
+        field('说点什么', textInput),
+        group('配图', photoRow),
+        noteField,
+        drawField,
+        field('所在位置', placeInput),
+        field('发出去以后', replySelect),
+        error,
+    );
+    root.addEventListener('input', () => { error.textContent = ''; });
+
+    const read = () => ({
+        text: textInput.value.replace(/\s*\n\s*/g, ' ').trim(),
+        file,
+        photoNote: noteInput.value.trim(),
+        imageDesc: file ? '' : drawInput.value.trim(),
+        location: placeInput.value.trim(),
+        reply: replySelect.value,
+    });
+    const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
+        okButton: '发表',
+        cancelButton: '取消',
+        onOpen: () => textInput.focus(),
+        onClosing: (popup) => {
+            if (popup.result !== ctx.POPUP_RESULT.AFFIRMATIVE) return true;
+            const v = read();
+            if (!v.text && !v.file && !v.imageDesc) {
+                error.textContent = '写点什么，或者配一张图';
+                textInput.focus();
+            } else if (v.file && !vision && !v.photoNote) {
+                error.textContent = '写一句照片里是什么';
+                noteInput.focus();
+            }
+            return !error.textContent;
+        },
+    });
+    if (preview) URL.revokeObjectURL(preview);
+    if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
+    const result = read();
+    getSettings().momentReply = result.reply;
+    saveSettings();
+    return result;
+}
+
 /**
  * 把插件自带的快捷回复装进酒馆，并设成全局启用。
  * @returns {Promise<boolean>} 用户在覆盖确认里点了取消时返回 false
