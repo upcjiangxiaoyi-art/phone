@@ -37,6 +37,7 @@ export const defaults = Object.freeze({
     preset: DEFAULT_PRESET,
     skin: 'light',
     imageEnabled: false,
+    autoImage: true, // 主 AI 在正文里写的图片消息也自动生成（每个 <phone> 第一张，一楼最多三张）；关掉就是点一下才生成
     imageSource: 'tavern', // tavern | custom | atelier（画笺）
     imageUrl: '',
     imageKey: '',
@@ -215,6 +216,7 @@ const HTML = `
       <h4>图片</h4>
       <label class="checkbox_label"><input type="checkbox" data-k="imageEnabled"><span>对方可以发图片（需要生图接口）</span></label>
       <div data-when="imageEnabled=true">
+        <label class="checkbox_label"><input type="checkbox" data-k="autoImage"><span>主 AI 正文里的图片也自动生成（不勾就是点一下才生成）</span></label>
         <label>生图来源
           <select class="text_pole" data-k="imageSource">
             <option value="tavern">酒馆自带的「图像生成」扩展</option>

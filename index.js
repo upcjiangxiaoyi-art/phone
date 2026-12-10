@@ -54,6 +54,36 @@ async function requestImage(message, blockIndex, desc) {
     }
 }
 
+// 主 AI 刚写完的一楼里自动出图的上限：每个 <phone> 只出第一张，一楼最多这么多张，其余的留成卡片，想看再点
+const AUTO_IMAGES_PER_FLOOR = 3;
+const autoTried = new WeakMap();
+
+/**
+ * 主 AI 刚写完一楼，里面有对方发的图片消息：直接去生成，不用 user 再点一下。
+ * 只管刚生成出来的最新一楼；打开旧聊天、翻旧楼都不会触发，免得一进聊天就花钱。
+ */
+function autoImages(mesId) {
+    const settings = getSettings();
+    if (!settings.enabled || !settings.imageEnabled || !settings.autoImage) return;
+    const ctx = getContext();
+    const message = ctx.chat[mesId];
+    if (!message || message.is_user || message.is_system || mesId !== ctx.chat.length - 1) return;
+    let tried = autoTried.get(message);
+    if (!tried) autoTried.set(message, (tried = new Set()));
+    let left = AUTO_IMAGES_PER_FLOOR;
+    for (const block of findPhoneBlocks(message.mes)) {
+        if (left <= 0) break;
+        const first = parseLines(block.body).find((l) => l.image);
+        if (!first || first.image.url) continue;
+        // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
+        const key = `${message.swipe_id ?? 0}:${block.index}:${first.image.desc}`;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        left--;
+        requestImage(message, block.index, first.image.desc);
+    }
+}
+
 async function zoomImage(src, desc, caption = '') {
     const ctx = getContext();
     const box = document.createElement('div');
@@ -446,6 +476,11 @@ function bindEvents() {
         rerender(mesId);
     });
     eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
+    // 主 AI 新写完一楼（含重 roll、滑出新的 swipe、继续）：里面的图片自动生成。开场白不算
+    eventSource.on(ev.MESSAGE_RECEIVED, (mesId, type) => {
+        if (type === 'first_message') return;
+        setTimeout(() => autoImages(Number(mesId)), 0);
+    });
     // 中途停止的流式消息不一定会再触发渲染事件，这里补一次
     eventSource.on(ev.GENERATION_STOPPED, () => {
         const last = getContext().chat.length - 1;
