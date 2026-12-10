@@ -298,26 +298,12 @@ img.stphone-zoom {
     background: var(--stphone-head-bg);
 }
 
-.stphone .stphone-input {
+/* 输入框本体在 shadow root 里（样式见 src/render.js 的 INPUT_CSS），这里只管外面的壳。
+   要自己改输入框样式用 .stphone-input-host::part(input) */
+.stphone-input-host {
+    display: flex;
     flex: 1 1 auto;
     min-width: 0;
-    min-height: 2.2em;
-    max-height: 96px;
-    margin: 0;
-    padding: 0.4em 0.6em;
-    border: 1px solid var(--stphone-border);
-    border-radius: 8px;
-    outline: none;
-    background: var(--stphone-input-bg);
-    color: var(--stphone-text);
-    font: inherit;
-    line-height: 1.4;
-    resize: none;
-    text-shadow: none;
-}
-
-.stphone .stphone-input:focus {
-    border-color: var(--stphone-accent);
 }
 
 .stphone .stphone-send,

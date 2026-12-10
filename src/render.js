@@ -187,6 +187,43 @@ function scrollToEnd(body) {
     scrollQueue.add(body);
 }
 
+// 输入框在 shadow root 里，外面的样式表管不到，样式跟着元素走；颜色还是用 .stphone 上的 CSS 变量
+const INPUT_CSS = `
+:host {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+textarea {
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 2.2em;
+    max-height: 96px;
+    margin: 0;
+    padding: 0.4em 0.6em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 8px;
+    outline: none;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-text);
+    font: inherit;
+    line-height: 1.4;
+    resize: none;
+    text-shadow: none;
+    -webkit-appearance: none;
+    appearance: none;
+}
+textarea:focus {
+    border-color: var(--stphone-accent);
+}
+textarea::placeholder {
+    color: var(--stphone-muted);
+    opacity: 0.8;
+}
+`;
+
 function autosize(input) {
     input.style.height = 'auto';
     input.style.height = `${Math.min(input.scrollHeight, 96)}px`;
@@ -216,13 +253,18 @@ function buildPanel(mesId, message, block) {
 
     if (live) {
         const foot = el('div', 'stphone-foot');
+        // 输入框放进 shadow root：别的扩展（比如画笺）看到楼层正文里有 textarea 会当成"这一楼正在被编辑"而不敢动它
+        const host = el('div', 'stphone-input-host');
+        const shadow = host.attachShadow({ mode: 'open' });
         const input = el('textarea', 'stphone-input');
+        input.setAttribute('part', 'input');
         input.rows = 1;
         input.placeholder = '发消息…';
         input.value = st.draft;
+        shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
         const send = el('button', 'stphone-send', '发送');
         send.type = 'button';
-        foot.append(input, send);
+        foot.append(host, send);
         root.append(foot, el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
 
         const submit = () => {
