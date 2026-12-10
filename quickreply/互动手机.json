@@ -1,0 +1,50 @@
+{
+  "version": 2,
+  "name": "互动手机",
+  "disableSend": false,
+  "placeBeforeInput": false,
+  "injectInput": false,
+  "color": "rgba(0, 0, 0, 0)",
+  "onlyBorderColor": false,
+  "qrList": [
+    {
+      "id": 1,
+      "icon": "fa-mobile-screen-button",
+      "showLabel": true,
+      "label": "发消息",
+      "title": "拿起手机，主动给人发消息：选发给谁、写什么。输入框里已经打了字的话，直接当内容。",
+      "message": "/phone",
+      "contextList": [],
+      "preventAutoExecute": true,
+      "isHidden": false,
+      "executeOnStartup": false,
+      "executeOnUser": false,
+      "executeOnAi": false,
+      "executeOnChatChange": false,
+      "executeOnGroupMemberDraft": false,
+      "executeOnNewChat": false,
+      "executeBeforeGeneration": false,
+      "automationId": ""
+    },
+    {
+      "id": 2,
+      "icon": "fa-comment-dots",
+      "showLabel": true,
+      "label": "发给TA",
+      "title": "把输入框里的字当成手机消息，直接发给当前角色。输入框是空的就弹出来让你写。",
+      "message": "/phone to=\"{{char}}\"",
+      "contextList": [],
+      "preventAutoExecute": true,
+      "isHidden": false,
+      "executeOnStartup": false,
+      "executeOnUser": false,
+      "executeOnAi": false,
+      "executeOnChatChange": false,
+      "executeOnGroupMemberDraft": false,
+      "executeOnNewChat": false,
+      "executeBeforeGeneration": false,
+      "automationId": ""
+    }
+  ],
+  "idIndex": 2
+}

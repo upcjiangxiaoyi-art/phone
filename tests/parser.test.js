@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    ME,
     addMinutes,
     appendLines,
     buildMyLines,
+    buildPhoneBlock,
+    knownContacts,
+    normalizeTime,
+    recentPhoneTime,
     findPhoneBlocks,
     formatImage,
     formatLine,
@@ -336,4 +341,42 @@ test('识图：按地址给我发的图片换描述，别的图不动', () => {
     assert.equal(cards.setImageDesc(text, 0, '/user/images/A/nope.jpg', 'x'), null);
     assert.equal(cards.setImageDesc(text, 2, '/user/images/A/phone_me_1.jpg', 'x'), null);
     assert.equal(cards.UNSEEN, '待识别');
+});
+
+test('主动发消息：拼出整块 <phone>，名字里的引号和尖括号去掉，群聊带成员名单', () => {
+    const lines = [{ type: 'msg', time: '21:05', sender: ME, text: '在吗' }, { type: 'msg', time: '21:05', sender: ME, text: '出来吃饭' }];
+    const text = buildPhoneBlock({ app: '微信', contact: '斯"长<留>', lines });
+    assert.equal(text, '<phone app="微信" owner="user" contact="斯长留">\n[21:05] 我：在吗\n[21:05] 我：出来吃饭\n</phone>');
+    const [block] = findPhoneBlocks(text);
+    assert.deepEqual([block.app, block.owner, block.contact, block.members], ['微信', 'user', '斯长留', []]);
+    assert.deepEqual(parseLines(block.body).map((l) => l.text), ['在吗', '出来吃饭']);
+
+    const group = buildPhoneBlock({ contact: '一家人', members: ['老妈', ' 老爸 ', ''], lines: [{ type: 'msg', time: '', sender: ME, text: '@老妈 我到了' }] });
+    assert.equal(group, '<phone app="微信" owner="user" contact="一家人" members="老妈、老爸">\n我：@老妈 我到了\n</phone>');
+    assert.deepEqual(findPhoneBlocks(group)[0].members, ['老妈', '老爸']);
+});
+
+test('主动发消息：联系人从聊天里找，最近的排前面，别人的手机不算；时间接着最近的手机', () => {
+    const texts = [
+        '<phone app="微信" owner="user" contact="老妈">\n[08:00] 老妈：起了没\n</phone>',
+        '没有手机的一楼',
+        '<phone app="QQ" owner="user" contact="一家人" members="老妈、老爸">\n[09:10] 老爸：吃了\n</phone>\n<phone app="微信" owner="斯长留" contact="阿青">\n[09:30] 阿青：？\n</phone>',
+        '<phone app="短信" owner="user" contact="老妈">\n老妈：回电话\n</phone>',
+    ];
+    assert.deepEqual(knownContacts(texts, 'User'), [
+        { contact: '老妈', app: '短信', members: [] },
+        { contact: '一家人', app: 'QQ', members: ['老妈', '老爸'] },
+    ]);
+    assert.deepEqual(knownContacts(texts, 'User', 1).map((c) => c.contact), ['老妈']);
+    assert.equal(recentPhoneTime(texts), '09:30');
+    assert.equal(recentPhoneTime(texts.slice(3)), '');
+    assert.equal(recentPhoneTime([]), '');
+});
+
+test('时间参数：只认 HH:MM', () => {
+    assert.equal(normalizeTime('9:05'), '09:05');
+    assert.equal(normalizeTime(' 23：59 '), '23:59');
+    assert.equal(normalizeTime('24:00'), '');
+    assert.equal(normalizeTime('晚上'), '');
+    assert.equal(normalizeTime(''), '');
 });

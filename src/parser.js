@@ -473,3 +473,60 @@ export function isMine(line, block, userName) {
     if (isUserOwner(block.owner, userName)) return !!userName && line.sender === userName;
     return !!block.owner && line.sender === block.owner;
 }
+
+/** 标签属性里放不得引号、尖括号和换行。 */
+function attrValue(value) {
+    return String(value ?? '').replace(/["<>\r\n]/g, '').trim();
+}
+
+/** 剧情里的时间写成 HH:MM；写得不像时间就当没写。 */
+export function normalizeTime(text) {
+    const m = String(text ?? '').trim().replace('：', ':').match(/^(\d{1,2}):(\d{2})$/);
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return '';
+    return `${pad2(Number(m[1]))}:${m[2]}`;
+}
+
+/**
+ * user 主动发起一段手机对话：拼出一整个 <phone> 块。
+ * @param {object} thread
+ * @param {string} thread.contact 发给谁（人名或群名）
+ * @param {string} [thread.app]
+ * @param {string[]} [thread.members] 群聊的成员名单，不含 user
+ * @param {{time: string, sender: string, text: string}[]} thread.lines
+ */
+export function buildPhoneBlock({ app, contact, members = [], lines }) {
+    const attrs = [`app="${attrValue(app) || '微信'}"`, 'owner="user"', `contact="${attrValue(contact)}"`];
+    const list = members.map(attrValue).filter(Boolean);
+    if (list.length) attrs.push(`members="${list.join('、')}"`);
+    return `<phone ${attrs.join(' ')}>\n${lines.map(formatLine).join('\n')}\n</phone>`;
+}
+
+/**
+ * 这段聊天里 user 的手机上出现过的联系人和群，最近聊过的排前面。
+ * @param {string[]} texts 各楼正文，按楼层顺序
+ * @returns {{contact: string, app: string, members: string[]}[]}
+ */
+export function knownContacts(texts, userName, limit = 8) {
+    const seen = new Map();
+    for (let i = texts.length - 1; i >= 0 && seen.size < limit; i--) {
+        const blocks = findPhoneBlocks(texts[i]);
+        for (let j = blocks.length - 1; j >= 0 && seen.size < limit; j--) {
+            const b = blocks[j];
+            if (!isUserOwner(b.owner, userName) || !b.contact || seen.has(b.contact)) continue;
+            seen.set(b.contact, { contact: b.contact, app: b.app, members: b.members });
+        }
+    }
+    return [...seen.values()];
+}
+
+/** 这几楼的手机里最后出现的时间；一个都没有就是空串。 */
+export function recentPhoneTime(texts) {
+    for (let i = texts.length - 1; i >= 0; i--) {
+        const blocks = findPhoneBlocks(texts[i]);
+        for (let j = blocks.length - 1; j >= 0; j--) {
+            const time = lastTime(parseLines(blocks[j].body));
+            if (time) return time;
+        }
+    }
+    return '';
+}

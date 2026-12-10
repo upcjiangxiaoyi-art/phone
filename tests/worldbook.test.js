@@ -34,3 +34,13 @@ test('抢话模式开关：旧版世界书里没有那一条时什么都不改',
     assert.deepEqual(state(data).map(([, on]) => on), [true, true]);
     assert.equal(applySpeakRule({}, true), false);
 });
+
+test('自带快捷回复：两个按钮都走 /phone 命令，格式是酒馆认的那种', async () => {
+    const data = JSON.parse(await readFile(new URL('../quickreply/互动手机.json', import.meta.url), 'utf8'));
+    assert.equal(data.version, 2);
+    assert.equal(data.name, '互动手机');
+    assert.deepEqual(data.qrList.map((q) => [q.label, q.message]), [['发消息', '/phone'], ['发给TA', '/phone to="{{char}}"']]);
+    assert.deepEqual(data.qrList.map((q) => q.id), [1, 2]);
+    assert.equal(data.idIndex, 2);
+    for (const q of data.qrList) assert.ok(q.title && q.icon && q.showLabel);
+});

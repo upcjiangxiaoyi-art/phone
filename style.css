@@ -704,3 +704,55 @@ img.stphone-zoom {
 .stphone-look .stphone-look-ref {
     margin-top: 0.3em;
 }
+
+/* 主动发消息的小弹窗（在酒馆的弹窗里，颜色跟酒馆主题走） */
+.stphone-compose {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: left;
+}
+
+.stphone-compose h3 {
+    margin: 0 0 2px;
+    text-align: center;
+}
+
+.stphone-compose-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.9em;
+}
+
+.stphone-compose-field > span {
+    opacity: 0.75;
+}
+
+.stphone-compose-field textarea {
+    resize: vertical;
+    min-height: 4.5em;
+}
+
+.stphone-compose-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.stphone-compose-chips:empty {
+    display: none;
+}
+
+.stphone-compose-chip.menu_button {
+    margin: 0;
+    padding: 3px 10px;
+    width: auto;
+    font-size: 0.9em;
+}
+
+.stphone-compose-error {
+    min-height: 1.2em;
+    color: var(--warning, #e0564a);
+    font-size: 0.9em;
+}

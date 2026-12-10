@@ -50,6 +50,8 @@ export const defaults = Object.freeze({
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
     imageRule: DEFAULT_IMAGE_RULE,
     cardsEnabled: true, // 回短信的模型可以发转账、红包、音乐、链接卡片，也能收 / 退 user 发的
+    composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不回
+    composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
     speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
     visionEnabled: true, // user 发的图片交给回短信的模型看（要多模态模型）；关掉就靠 user 自己写的说明
 });
@@ -145,6 +147,19 @@ const HTML = `
       <small>教主 AI 输出手机标签的规则，导入后设为全局启用。插件更新后再点一次就是更新到新版。</small>
       <label class="checkbox_label"><input type="checkbox" data-k="speakForMe"><span>抢话模式：主 AI 可以偶尔替我在手机里发消息</span></label>
       <small>关着（默认）：手机里“我”的消息只有你亲手发的。开着：主 AI 可以替你回一两句顺手的话，但表白、答应、和好这类大事，还有发图、转账、红包都留给你，最后一条也总是对方的，等你接。切的是世界书里的两条规则。</small>
+
+      <h4>主动发消息</h4>
+      <div class="flex-container">
+        <div class="menu_button menu_button_icon" id="stphone_import_qr"><i class="fa-solid fa-bolt"></i><span>一键导入快捷回复</span></div>
+      </div>
+      <small>在输入框上方加两个按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色。发出去就是一段手机对话。不用按钮也行，输入框里打 <code>/phone</code>。</small>
+      <label>发出去以后
+        <select class="text_pole" data-k="composeReply">
+          <option value="phone">对方直接在手机里回我（用回短信的 API）</option>
+          <option value="story">交给主 AI 接着写剧情</option>
+          <option value="none">先不回，我自己接着写</option>
+        </select>
+      </label>
 
       <h4>回复用的 API</h4>
       <label>来源
@@ -289,7 +304,7 @@ function writeInput(el, value) {
  * @param {(name: string) => Promise<string>} hooks.onExtractLook 让模型从设定里整理出这个人的长相，没有就返回空串
  * @param {() => {available: boolean, version: string, sets: {id: string, name: string, count: number}[], character: string, presets: {supported: boolean, presets: {id: string, name: string, model: string, size: string, quality: string}[], active: string, provider: string}}} [hooks.getAtelierInfo] 画笺在不在、有哪些参考图组和 API 预设
  */
-export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
+export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -368,6 +383,21 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
         select.disabled = true;
         console.warn('[互动手机] 连接预设不可用', err);
     }
+
+    const qrBtn = root.querySelector('#stphone_import_qr');
+    qrBtn.addEventListener('click', async () => {
+        if (qrBtn.classList.contains('disabled')) return;
+        qrBtn.classList.add('disabled');
+        try {
+            if (await onImportQuickReplies?.()) {
+                toastr?.success('快捷回复「互动手机」已导入并全局启用，输入框上方多了「发消息」和「发给TA」两个按钮。', '互动手机', { timeOut: 8000 });
+            }
+        } catch (err) {
+            toastr?.error(String(err?.message ?? err), '互动手机：导入快捷回复失败', { timeOut: 10000 });
+        } finally {
+            qrBtn.classList.remove('disabled');
+        }
+    });
 
     root.querySelector('[data-k="speakForMe"]').addEventListener('change', async () => {
         const on = !!settings.speakForMe;

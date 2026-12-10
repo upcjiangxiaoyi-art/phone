@@ -592,7 +592,9 @@ function buildPanel(mesId, message, block) {
         plus.title = '图片、转账、红包、音乐、链接';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
-        root.append(tray, foot, el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
+        // user 自己发起的对话记在 user 楼层里，那里没有重 roll
+        root.append(tray, foot);
+        if (!message.is_user) root.append(el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
 
         const submit = () => {
             if (blockState(message, block.index).pending) return;

@@ -3,7 +3,11 @@
 
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
-import { ME, UNSEEN, appendLines, buildMyLines, findPhoneBlocks, formatImage, formatLine, lastTime, addMinutes, locateBlock, parseLines, parseReply, setCardState, setImageDesc, setImageUrl, settleMine } from './src/parser.js';
+import { askCompose, importQuickReplies, replyMode } from './src/outbox.js';
+import {
+    ME, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isUserOwner, knownContacts,
+    lastTime, locateBlock, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
+} from './src/parser.js';
 import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
@@ -238,6 +242,145 @@ async function onSendPhoto(message, blockIndex, file, caption) {
     onSend(message, blockIndex, lines);
 }
 
+/** 往聊天里加一条 user 楼层，不触发主 AI 生成。优先用酒馆自己的发送函数：头像、正则、事件都和手打的一样。 */
+async function postUserFloor(text) {
+    const ctx = getContext();
+    try {
+        const tavern = await import('../../../../script.js');
+        if (typeof tavern.sendMessageAsUser === 'function') return await tavern.sendMessageAsUser(text, '');
+    } catch (err) {
+        console.warn(LOG, '用不了酒馆的发送函数，改成自己写楼层', err);
+    }
+    const message = { name: ctx.name1, is_user: true, is_system: false, send_date: ctx.humanizedDateTime?.() ?? new Date().toISOString(), mes: text, extra: {} };
+    ctx.chat.push(message);
+    const mesId = ctx.chat.length - 1;
+    await ctx.saveChat();
+    await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_SENT, mesId);
+    ctx.addOneMessage(message);
+    await ctx.eventSource.emit(ctx.eventTypes.USER_MESSAGE_RENDERED, mesId);
+    return message;
+}
+
+/** 这段聊天里能直接点的联系人：手机里聊过的人和群，再加上当前角色（群聊卡是各个成员）。 */
+function contactChoices() {
+    const ctx = getContext();
+    const list = knownContacts(ctx.chat.map((m) => m.mes), ctx.name1);
+    const names = ctx.groupId
+        ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
+        : [ctx.characters?.[ctx.characterId]?.name];
+    for (const name of names) {
+        if (name && !list.some((c) => c.contact === name)) list.push({ contact: name, app: '', members: [] });
+    }
+    return list;
+}
+
+/**
+ * user 主动拿起手机给人发消息。
+ * 最新一楼已经有和这个人的对话，就接着那段发；没有就新开一楼（user 楼层），里面是一整个 <phone>。
+ * @param {object} o
+ * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：只发不回
+ */
+async function startThread({ to, app, members = [], text, reply, time }) {
+    const ctx = getContext();
+    const settings = getSettings();
+    if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
+    if (ctx.characterId === undefined && !ctx.groupId) throw new Error('先打开一段聊天');
+    if (document.body.dataset.generating) throw new Error('主 AI 正在写，等它写完再发');
+    const contact = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
+    if (!contact) throw new Error('还没写发给谁');
+    const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
+    const lastId = ctx.chat.length - 1;
+    const last = ctx.chat[lastId];
+
+    const live = last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app));
+    if (live) {
+        if (blockState(last, live.index).pending) throw new Error('对方正在回消息，等一下再发');
+        if (mode === 'phone') {
+            onSend(last, live.index, text);
+            return;
+        }
+        const mine = buildMyLines(text, parseLines(live.body));
+        if (!mine.length) throw new Error('还没写要说的话');
+        commit(last, appendLines(last.mes, live.index, mine.map(formatLine)));
+        await ctx.saveChat();
+        rerender(lastId);
+    } else {
+        // 时间：自己写了就用自己的；不然接着最近几楼手机里的时间往后一分钟；都没有就不写
+        const recent = recentPhoneTime(ctx.chat.slice(-6).map((m) => m.mes));
+        const stamp = normalizeTime(time) || (recent ? addMinutes(recent, 1) : '');
+        const lines = String(text ?? '').split(/\r?\n/).map(sanitizeText).filter(Boolean).map((t) => ({ type: 'msg', time: stamp, sender: ME, text: t }));
+        if (!lines.length) throw new Error('还没写要说的话');
+        const message = await postUserFloor(buildPhoneBlock({ app: app || settings.composeApp || '微信', contact, members, lines }));
+        const block = findPhoneBlocks(message?.mes ?? '')[0];
+        if (!block || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
+        if (mode === 'phone') {
+            requestReply(message, block.index);
+            return;
+        }
+    }
+    if (mode === 'story') setTimeout(() => ctx.generate('normal'), 100);
+}
+
+/** /phone 命令：QR 按钮和手打都走这里。缺"发给谁"或"说什么"就弹窗问。 */
+async function phoneCommand(args, value) {
+    const ctx = getContext();
+    const settings = getSettings();
+    const arg = (v) => (typeof v === 'string' ? v.trim() : '');
+    try {
+        const box = document.querySelector('#send_textarea');
+        let text = arg(value);
+        // 没写内容就用输入框里已经打好的字（斜杠开头的是命令，不算）
+        const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
+        const fromBox = !text && !!boxText;
+        if (fromBox) text = boxText;
+        let to = arg(args?.to);
+        let app = arg(args?.app);
+        let members = splitMembers(arg(args?.members));
+        let reply = replyMode(arg(args?.reply));
+        if (arg(args?.reply) && !reply) throw new Error('reply 只能写 phone、story 或 none');
+        const choices = contactChoices();
+        const known = choices.find((c) => c.contact === to);
+        if (!app) app = known?.app ?? '';
+        if (!members.length) members = known?.members ?? [];
+        if (!to || !text) {
+            const picked = await askCompose({ contacts: choices, to, app: app || settings.composeApp || '微信', members, text, reply: reply || settings.composeReply });
+            if (!picked) return '';
+            ({ to, app, members, text, reply } = picked);
+        }
+        if (fromBox) {
+            box.value = '';
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        await startThread({ to, app, members, text, reply, time: arg(args?.time) });
+    } catch (err) {
+        notify('error', String(err?.message ?? err));
+        console.error(LOG, '主动发消息失败', err);
+    }
+    return '';
+}
+
+function registerCommand() {
+    const { SlashCommandParser, SlashCommand, SlashCommandArgument, SlashCommandNamedArgument, ARGUMENT_TYPE } = getContext();
+    if (!SlashCommandParser?.addCommandObject || !SlashCommand?.fromProps || !SlashCommandNamedArgument?.fromProps) {
+        console.warn(LOG, '这个版本的酒馆注册不了 /phone 命令');
+        return;
+    }
+    const named = (name, description, extra = {}) => SlashCommandNamedArgument.fromProps({ name, description, typeList: [ARGUMENT_TYPE.STRING], ...extra });
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'phone',
+        callback: phoneCommand,
+        namedArgumentList: [
+            named('to', '发给谁：人名或群名。不写就弹窗让你选'),
+            named('app', '用哪个 app，默认微信'),
+            named('members', '群聊的成员名单，用顿号隔开（不含你自己）。聊过的群不用写'),
+            named('reply', '发出去以后：phone 对方直接在手机里回；story 交给主 AI 接着写剧情；none 先不回', { enumList: ['phone', 'story', 'none'] }),
+            named('time', '剧情里的时间 HH:MM。不写就接着最近的手机时间'),
+        ],
+        unnamedArgumentList: [SlashCommandArgument.fromProps({ description: '要说的话。不写就用输入框里已经打好的字', typeList: [ARGUMENT_TYPE.STRING] })],
+        helpString: '<div>互动手机：拿起手机主动给人发消息，发出去就是一段手机对话。</div><div>例：<code>/phone</code>（弹窗选人写内容）；<code>/phone to=斯长留 到家了吗</code>；<code>/phone to="{{char}}" reply=story</code>（内容取输入框里的字，发完交给主 AI）。</div>',
+    }));
+}
+
 function onStop(message, blockIndex) {
     blockState(message, blockIndex).pending?.abort();
 }
@@ -315,6 +458,7 @@ async function init() {
         },
         onTest: () => generate([{ role: 'user', content: '这是一次连接测试，请只回复两个字：收到' }]),
         onFetchModels: fetchCustomModels,
+        onImportQuickReplies: importQuickReplies,
         onExtractLook: async (name) => {
             const raw = await generate(await buildLookMessages(name), { maxTokens: 400 });
             const look = String(raw ?? '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/\s+/g, ' ').trim();
@@ -336,6 +480,7 @@ async function init() {
         },
     });
     bindEvents();
+    registerCommand();
     renderAll();
 
     try {
