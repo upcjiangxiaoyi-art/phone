@@ -51,7 +51,7 @@ export const defaults = Object.freeze({
     imageRule: DEFAULT_IMAGE_RULE,
     cardsEnabled: true, // 回短信的模型可以发语音、定位、转账、红包、音乐、链接，也能收 / 退 user 发的
     voiceShowText: false, // 语音直接显示文字，不用点「转文字」
-    composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不回
+    composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不发，放进输入框让 user 接着写
     composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
     speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
     visionEnabled: true, // user 发的图片交给回短信的模型看（要多模态模型）；关掉就靠 user 自己写的说明
@@ -158,7 +158,7 @@ const HTML = `
         <select class="text_pole" data-k="composeReply">
           <option value="phone">对方直接在手机里回我（用回短信的 API）</option>
           <option value="story">交给主 AI 接着写剧情</option>
-          <option value="none">先不回，我自己接着写</option>
+          <option value="none">先放进输入框，我接着写正文再自己发</option>
         </select>
       </label>
 

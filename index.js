@@ -278,7 +278,7 @@ function contactChoices() {
  * user 主动拿起手机给人发消息。
  * 最新一楼已经有和这个人的对话，就接着那段发；没有就新开一楼（user 楼层），里面是一整个 <phone>。
  * @param {object} o
- * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：只发不回
+ * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：不发出去，放进输入框让 user 接着写正文
  */
 async function startThread({ to, app, members = [], text, reply, time }) {
     const ctx = getContext();
@@ -291,6 +291,29 @@ async function startThread({ to, app, members = [], text, reply, time }) {
     const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
     const lastId = ctx.chat.length - 1;
     const last = ctx.chat[lastId];
+
+    // 新开一段对话时的整块 <phone>
+    const freshBlock = () => {
+        // 时间：自己写了就用自己的；不然接着最近几楼手机里的时间往后一分钟；都没有就不写
+        const recent = recentPhoneTime(ctx.chat.slice(-6).map((m) => m.mes));
+        const stamp = normalizeTime(time) || (recent ? addMinutes(recent, 1) : '');
+        const lines = String(text ?? '').split(/\r?\n/).map(sanitizeText).filter(Boolean).map((t) => ({ type: 'msg', time: stamp, sender: ME, text: t }));
+        if (!lines.length) throw new Error('还没写要说的话');
+        return buildPhoneBlock({ app: app || settings.composeApp || '微信', contact, members, lines });
+    };
+
+    // 先不回、自己接着写：不发出去，把这段手机消息放进输入框，user 接着写正文，自己点发送
+    if (mode === 'none') {
+        const box = document.querySelector('#send_textarea');
+        if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
+        const before = box.value.replace(/\s+$/, '');
+        box.value = `${before ? `${before}\n` : ''}${freshBlock()}\n`;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+        box.scrollTop = box.scrollHeight;
+        return;
+    }
 
     const live = last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app));
     if (live) {
@@ -305,12 +328,7 @@ async function startThread({ to, app, members = [], text, reply, time }) {
         await ctx.saveChat();
         rerender(lastId);
     } else {
-        // 时间：自己写了就用自己的；不然接着最近几楼手机里的时间往后一分钟；都没有就不写
-        const recent = recentPhoneTime(ctx.chat.slice(-6).map((m) => m.mes));
-        const stamp = normalizeTime(time) || (recent ? addMinutes(recent, 1) : '');
-        const lines = String(text ?? '').split(/\r?\n/).map(sanitizeText).filter(Boolean).map((t) => ({ type: 'msg', time: stamp, sender: ME, text: t }));
-        if (!lines.length) throw new Error('还没写要说的话');
-        const message = await postUserFloor(buildPhoneBlock({ app: app || settings.composeApp || '微信', contact, members, lines }));
+        const message = await postUserFloor(freshBlock());
         const block = findPhoneBlocks(message?.mes ?? '')[0];
         if (!block || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
         if (mode === 'phone') {
@@ -387,7 +405,7 @@ function registerCommand() {
             named('to', '发给谁：人名或群名。不写就弹窗让你选'),
             named('app', '用哪个 app，默认微信'),
             named('members', '群聊的成员名单，用顿号隔开（不含你自己）。聊过的群不用写'),
-            named('reply', '发出去以后：phone 对方直接在手机里回；story 交给主 AI 接着写剧情；none 先不回', { enumList: ['phone', 'story', 'none'] }),
+            named('reply', '发出去以后：phone 对方直接在手机里回；story 交给主 AI 接着写剧情；none 先不发，放进输入框，你接着写正文再自己发', { enumList: ['phone', 'story', 'none'] }),
             named('time', '剧情里的时间 HH:MM。不写就接着最近的手机时间'),
             named('type', '发什么：文字（默认）、语音、定位、红包、转账、音乐、链接。卡片的两栏用 ｜ 隔开，比如 88｜晚安', { enumList: ['文字', '语音', '定位', '红包', '转账', '音乐', '链接'] }),
         ],

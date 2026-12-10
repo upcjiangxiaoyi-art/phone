@@ -9,7 +9,7 @@ export const QR_SET_NAME = '互动手机';
 export const REPLY_MODES = [
     ['phone', '对方直接在手机里回我'],
     ['story', '交给主 AI 接着写剧情'],
-    ['none', '先不回，我自己接着写'],
+    ['none', '先放进输入框，我接着写正文'],
 ];
 
 export function replyMode(value) {
@@ -125,10 +125,16 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     }
     replySelect.value = replyMode(reply) || 'phone';
 
+    // app 和群成员跟着"发给谁"走：换了人就换成那个人的；user 自己改过的格子不碰
+    const auto = { app: appInput.value, members: membersInput.value };
+    const follow = () => {
+        const known = contacts.find((c) => c.contact === toInput.value.trim());
+        if (appInput.value === auto.app) appInput.value = auto.app = known?.app || getSettings().composeApp || '微信';
+        if (membersInput.value === auto.members) membersInput.value = auto.members = (known?.members ?? []).join('、');
+    };
     const pick = (c) => {
         toInput.value = c.contact;
-        if (c.app) appInput.value = c.app;
-        membersInput.value = (c.members ?? []).join('、');
+        follow();
         body().focus();
     };
     const chips = el('div', 'stphone-compose-chips');
@@ -138,11 +144,8 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         chip.addEventListener('click', () => pick(c));
         chips.append(chip);
     }
-    // 手打名字时，认出是聊过的群就把成员名单带上
-    toInput.addEventListener('change', () => {
-        const known = contacts.find((c) => c.contact === toInput.value.trim());
-        if (known && !membersInput.value.trim()) membersInput.value = (known.members ?? []).join('、');
-    });
+    // 手打名字也一样：认出是聊过的群就带上成员名单，换成别人就把上一个人的名单拿掉
+    toInput.addEventListener('input', follow);
 
     const error = el('div', 'stphone-compose-error');
     root.append(
