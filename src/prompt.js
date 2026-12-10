@@ -81,7 +81,7 @@ export async function buildMessages(mesId, blockIndex) {
     if (settings.imageEnabled) {
         system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
         // 配了长相的人由插件补长相，模型只要写出名字；没配的得模型自己写清外貌
-        const known = lookNames(settings.imageLooks.map((entry) => ({ ...entry, name: fill(entry.name) })));
+        const known = lookNames(settings.imageLooks.map((entry) => ({ ...entry, name: fill(entry.name) })), settings.imageSource === 'atelier');
         system[0] += known.length
             ? `\n   这些人的固定长相系统会自动补上，画面描述里不用再写：${known.join('、')}。其他人物请写清外貌。`
             : '\n   画面里有人物时，把外貌也写清楚。';

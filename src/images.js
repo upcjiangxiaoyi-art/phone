@@ -1,7 +1,7 @@
-// 对方发图片时用的生图请求。两种来源：酒馆自带的「图像生成」扩展 / 自定义 OpenAI 兼容生图接口。
+// 对方发图片时用的生图请求。三种来源：酒馆自带的「图像生成」扩展 / 自定义 OpenAI 兼容生图接口 / 画笺。
 // 不管哪种，最后图片都存在酒馆本地（/user/images/...），正文里只记本地地址。
 
-import { composeImagePrompt } from './compose.js';
+import { composeImagePrompt, matchLooks, planReferences } from './compose.js';
 import { getContext, getSettings } from './settings.js';
 
 function endpoint(url, path) {
@@ -112,31 +112,75 @@ async function viaTavern(prompt) {
     return String(url).replace(/^(?!\/)/, '/');
 }
 
+/** 画笺给别的扩展出图的入口（画笺 2.18.0 起）。没装、没开、版本太旧都返回 null。 */
+export function getAtelier() {
+    const atelier = globalThis.stImageAtelier;
+    return atelier && Number(atelier.apiVersion) >= 1 && typeof atelier.generate === 'function' ? atelier : null;
+}
+
+/** 画笺里的参考图组清单 { sets: [{ id, name, count, useReferences }], character }；拿不到就是空的。 */
+export function atelierReferenceSets() {
+    try {
+        const overview = getAtelier()?.referenceSets?.();
+        return { sets: Array.isArray(overview?.sets) ? overview.sets : [], character: String(overview?.character ?? '') };
+    } catch (err) {
+        console.warn('[互动手机] 读取画笺的参考图组失败', err);
+        return { sets: [], character: '' };
+    }
+}
+
+function bytesToBase64(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+}
+
+async function viaAtelier(settings, prompt, references, signal) {
+    const atelier = getAtelier();
+    if (!atelier) throw new Error('没找到画笺：没装、没启用，或者版本太旧（要 2.18.0 以上）');
+    const result = await atelier.generate({
+        prompt,
+        ratio: settings.atelierRatio || undefined,
+        quality: settings.atelierQuality?.trim() || undefined,
+        referenceSets: references.map((r) => r.set),
+        signal,
+    });
+    const image = result?.images?.[0];
+    if (!(image?.bytes instanceof Uint8Array) || !image.bytes.length) throw new Error('画笺没有返回图片');
+    return await saveToTavern(bytesToBase64(image.bytes));
+}
+
 /**
- * 画面描述 -> 真正发给生图接口的提示词（带上画风和画面里人物的长相）。
+ * 画面描述 -> 真正发给生图接口的提示词（带上画风、画面里人物的长相；用画笺出图时还有要垫的参考图）。
  * @param {string} desc 模型写的画面描述
  * @param {string} [sender] 发这张图的人
+ * @returns {{prompt: string, references: {name: string, set: string, count: number}[]}}
  */
 export function buildImagePrompt(desc, sender = '') {
     const settings = getSettings();
     const ctx = getContext();
     const fill = (text) => ctx.substituteParams(String(text ?? ''));
-    return composeImagePrompt(desc, {
-        sender,
-        style: fill(settings.imageStyle),
-        looks: settings.imageLooks.map((entry) => ({ name: fill(entry.name), look: fill(entry.look) })),
-    });
+    const looks = settings.imageLooks.map((entry) => ({ name: fill(entry.name), look: fill(entry.look), ref: entry.ref ?? '' }));
+    // 垫图只有画笺那条路能带
+    const references = settings.imageSource === 'atelier' && getAtelier()
+        ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets())
+        : [];
+    return { prompt: composeImagePrompt(desc, { sender, style: fill(settings.imageStyle), looks, references }), references };
 }
 
 /**
  * @param {string} desc 模型写的画面描述
  * @param {{sender?: string, signal?: AbortSignal}} [opts]
- * @returns {Promise<{url: string, prompt: string}>} 存在酒馆本地的图片地址，和实际用的提示词
+ * @returns {Promise<{url: string, prompt: string, references: {name: string, count: number}[]}>}
+ *   存在酒馆本地的图片地址、实际用的提示词、带了谁的几张参考图
  */
 export async function generateImage(desc, { sender = '', signal } = {}) {
     const settings = getSettings();
-    const prompt = buildImagePrompt(desc, sender);
-    console.debug('[互动手机] 生图提示词：', prompt);
-    const url = settings.imageSource === 'custom' ? await viaCustom(settings, prompt, signal) : await viaTavern(prompt);
-    return { url, prompt };
+    const { prompt, references } = buildImagePrompt(desc, sender);
+    console.debug('[互动手机] 生图提示词：', prompt, references.length ? references : '');
+    let url;
+    if (settings.imageSource === 'atelier') url = await viaAtelier(settings, prompt, references, signal);
+    else if (settings.imageSource === 'custom') url = await viaCustom(settings, prompt, signal);
+    else url = await viaTavern(prompt);
+    return { url, prompt, references };
 }

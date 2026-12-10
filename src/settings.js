@@ -32,14 +32,16 @@ export const defaults = Object.freeze({
     preset: DEFAULT_PRESET,
     skin: 'light',
     imageEnabled: false,
-    imageSource: 'tavern', // tavern | custom
+    imageSource: 'tavern', // tavern | custom | atelier（画笺）
     imageUrl: '',
     imageKey: '',
     imageModel: '',
     imageSize: '',
     imageQuality: '',
     imageStyle: '',
-    imageLooks: [], // [{ name: '斯长留/长留', look: '长相描述' }]
+    imageLooks: [], // [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]
+    atelierRatio: '', // '' = 画笺预设的默认尺寸 | square | portrait | landscape
+    atelierQuality: '',
     imageRule: DEFAULT_IMAGE_RULE,
 });
 
@@ -170,8 +172,23 @@ const HTML = `
           <select class="text_pole" data-k="imageSource">
             <option value="tavern">酒馆自带的「图像生成」扩展</option>
             <option value="custom">自定义 OpenAI 兼容生图接口</option>
+            <option value="atelier">画笺（用画笺里配好的接口，可以垫图）</option>
           </select>
         </label>
+        <div data-when="imageSource=atelier">
+          <small id="stphone_atelier_status"></small>
+          <div class="flex-container">
+            <label class="flex1">比例
+              <select class="text_pole" data-k="atelierRatio">
+                <option value="">跟画笺预设的默认尺寸</option>
+                <option value="portrait">竖图</option>
+                <option value="square">方图</option>
+                <option value="landscape">横图</option>
+              </select>
+            </label>
+            <label class="flex1">画质（可空）<input class="text_pole" type="text" data-k="atelierQuality" placeholder="跟画笺预设"></label>
+          </div>
+        </div>
         <div data-when="imageSource=tavern"><small>用酒馆「图像生成」扩展里配好的来源、模型和画风前缀出图。先在那边确认能正常生成。</small></div>
         <div data-when="imageSource=custom">
           <label>接口地址<input class="text_pole" type="text" data-k="imageUrl" placeholder="https://example.com/v1"></label>
@@ -188,7 +205,7 @@ const HTML = `
         </label>
         <div class="stphone-looks">
           <b>人物长相</b>
-          <small>画面描述里提到这个人的名字，或者是这个人发的自拍，就自动把长相带给生图接口。名字可以写多个，用 / 隔开。长相只写固定的外貌（脸、发型、体型），衣着表情让模型每次自己写。懒得写可以点魔法棒，让 AI 从当前角色卡里整理。</small>
+          <small>画面描述里提到这个人的名字，或者是这个人发的自拍，就自动把长相带给生图接口。名字可以写多个，用 / 隔开。长相只写固定的外貌（脸、发型、体型），衣着表情让模型每次自己写。懒得写可以点魔法棒，让 AI 从当前角色卡里整理。生图来源选了画笺时，每个人还能选一组画笺的参考图来垫，出来的脸更像。</small>
           <div class="stphone-looks-list"></div>
           <div class="flex-container">
             <div class="menu_button menu_button_icon" id="stphone_add_look"><i class="fa-solid fa-user-plus"></i><span>添加人物</span></div>
@@ -236,8 +253,9 @@ function writeInput(el, value) {
  * @param {() => Promise<string[]>} hooks.onFetchModels 拉自定义接口的模型列表
  * @param {() => Promise<void>} hooks.onTestImage 测试生图，成功后自己把图弹出来
  * @param {(name: string) => Promise<string>} hooks.onExtractLook 让模型从设定里整理出这个人的长相，没有就返回空串
+ * @param {() => {available: boolean, version: string, sets: {id: string, name: string, count: number}[], character: string}} [hooks.getAtelierInfo] 画笺在不在、有哪些参考图组
  */
-export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook }) {
+export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '' }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -251,6 +269,10 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
             const [key, value] = el.dataset.when.split('=');
             el.style.display = String(settings[key]) === value ? '' : 'none';
         }
+        const info = getAtelierInfo();
+        root.querySelector('#stphone_atelier_status').textContent = info.available
+            ? `已连上画笺 ${info.version}。出图用画笺当前的引擎、API 预设和密钥；图存在酒馆的 /user/images/角色名/ 里，不进画笺的画廊。`
+            : '没找到画笺：请安装并启用画笺 2.18.0 以上的版本，然后刷新页面。';
     };
 
     for (const el of root.querySelectorAll('[data-k]')) {
@@ -352,14 +374,51 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
             name.classList.add('flex1');
             head.append(name, wand, del);
             row.append(head, look);
+            // 垫图：画笺在的时候才出现；选的是画笺里的参考图组
+            const info = getAtelierInfo();
+            if (info.available) {
+                const pick = Object.assign(document.createElement('select'), { className: 'text_pole stphone-look-ref', title: '用画笺出图时给这个人垫哪组参考图' });
+                const fill = () => {
+                    const { sets } = getAtelierInfo();
+                    const current = entry.ref ?? '';
+                    const options = [
+                        ['', '垫图：不垫'],
+                        ['character', '垫图：跟随当前角色卡（画笺里这张卡用的那组）'],
+                        ...sets.map((set) => [set.id, `垫图：${set.name || '未命名'}（${set.count} 张）`]),
+                    ];
+                    if (current && !options.some(([value]) => value === current)) options.push([current, '垫图：这组已经不在画笺里了']);
+                    pick.replaceChildren(...options.map(([value, text]) => Object.assign(document.createElement('option'), { value, textContent: text })));
+                    pick.value = current;
+                };
+                fill();
+                // 画笺里的组随时会增删改，点开前重新读一遍
+                pick.addEventListener('pointerdown', fill);
+                pick.addEventListener('focus', fill);
+                pick.addEventListener('change', () => {
+                    entry.ref = pick.value;
+                    saveSettings();
+                });
+                row.append(pick);
+            }
             return row;
         }));
     };
     renderLooks();
+    // 画笺可能比这个插件晚加载：等它出现后把垫图的下拉框补上
+    let hadAtelier = getAtelierInfo().available;
+    const catchUp = () => {
+        const has = getAtelierInfo().available;
+        if (has === hadAtelier) return;
+        hadAtelier = has;
+        renderLooks();
+        syncMode();
+    };
+    for (const delay of [1500, 5000]) setTimeout(catchUp, delay);
+    root.querySelector('.inline-drawer-toggle')?.addEventListener('click', catchUp);
     root.querySelector('#stphone_add_look').addEventListener('click', () => {
         // 第一个人物默认填当前角色卡的名字，省得手打
         const guess = settings.imageLooks.length ? '' : (getContext().name2 ?? '');
-        settings.imageLooks.push({ name: guess, look: '' });
+        settings.imageLooks.push({ name: guess, look: '', ref: '' });
         saveSettings();
         renderLooks();
         looksList.lastElementChild?.querySelector(guess ? 'textarea' : 'input')?.focus();

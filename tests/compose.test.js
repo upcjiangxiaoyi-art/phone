@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { composeImagePrompt, lookNames, matchLooks, splitNames } from '../src/compose.js';
+import { composeImagePrompt, lookNames, matchLooks, planReferences, referenceHint, splitNames } from '../src/compose.js';
 
 const LOOKS = [
     { name: '斯长留/长留', look: '三十岁男性，黑色短发，单眼皮，左眉有一道浅疤' },
@@ -43,4 +43,56 @@ test('没填长相或没填名字的条目不参与', () => {
 test('名字拆分和已配置名单', () => {
     assert.deepEqual(splitNames('斯长留/长留、老斯, 斯哥'), ['斯长留', '长留', '老斯', '斯哥']);
     assert.deepEqual(lookNames(LOOKS), ['斯长留', '林']);
+});
+
+const SETS = {
+    sets: [
+        { id: 'set-si', name: '斯长留', count: 2, useReferences: true },
+        { id: 'set-lin', name: '林', count: 3, useReferences: true },
+        { id: 'set-off', name: '关着的', count: 1, useReferences: false },
+    ],
+    character: 'set-si',
+};
+
+test('垫图：只选了垫图没写长相的人也算在画面里，提示词里不出空的长相行', () => {
+    const looks = [{ name: '斯长留', look: '', ref: 'character' }];
+    assert.deepEqual(matchLooks('车里的自拍', looks, '斯长留'), [{ name: '斯长留', look: '', ref: 'character' }]);
+    assert.equal(composeImagePrompt('车里的自拍', { sender: '斯长留', looks }), '车里的自拍');
+    assert.deepEqual(lookNames(looks), []);
+    assert.deepEqual(lookNames(looks, true), ['斯长留']);
+});
+
+test('垫图：按人物顺序排，总共最多 4 张，同一组不重复，没有的组跳过', () => {
+    const hits = [
+        { name: '林', ref: 'set-lin' },
+        { name: '斯长留', ref: 'character' },
+        { name: '另一个名字', ref: 'set-si' },
+        { name: '没选', ref: '' },
+        { name: '组没了', ref: 'gone' },
+    ];
+    assert.deepEqual(planReferences(hits, SETS), [
+        { name: '林', set: 'set-lin', count: 3 },
+        { name: '斯长留', set: 'character', count: 1 },
+    ]);
+    assert.deepEqual(planReferences(hits, { sets: [], character: '' }), []);
+    assert.deepEqual(planReferences(hits, undefined), []);
+});
+
+test('垫图：跟随角色卡照「自动带上」开关走，点名的组不看开关', () => {
+    const off = { ...SETS, character: 'set-off' };
+    assert.deepEqual(planReferences([{ name: 'A', ref: 'character' }], off), []);
+    assert.deepEqual(planReferences([{ name: 'A', ref: 'set-off' }], off), [{ name: 'A', set: 'set-off', count: 1 }]);
+});
+
+test('垫图说明：一个人说是谁的长相，多个人说清第几张是谁；放在长相后面、画风前面', () => {
+    assert.equal(referenceHint([]), '');
+    assert.equal(referenceHint([{ name: '斯长留', count: 2 }]), '参考图是斯长留的长相，只参考人物的脸和发型，画面内容和画风以文字为准。');
+    assert.equal(
+        referenceHint([{ name: '林', count: 3 }, { name: '斯长留', count: 1 }]),
+        '参考图：第 1、2、3 张是林，第 4 张是斯长留。只参考人物的脸和发型，画面内容和画风以文字为准。',
+    );
+    assert.equal(
+        composeImagePrompt('车里的自拍', { sender: '斯长留', looks: LOOKS, style: '胶片感', references: [{ name: '斯长留', count: 2 }] }),
+        '车里的自拍\n斯长留的长相：三十岁男性，黑色短发，单眼皮，左眉有一道浅疤\n参考图是斯长留的长相，只参考人物的脸和发型，画面内容和画风以文字为准。\n胶片感',
+    );
 });

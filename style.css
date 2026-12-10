@@ -373,3 +373,7 @@ img.stphone-zoom {
     display: block;
     opacity: 0.7;
 }
+
+.stphone-look .stphone-look-ref {
+    margin-top: 0.3em;
+}
