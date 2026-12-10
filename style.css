@@ -879,3 +879,26 @@ img.stphone-zoom {
     color: var(--warning, #e0564a);
     font-size: 0.9em;
 }
+
+.stphone-compose-kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.stphone-compose-kind.menu_button {
+    margin: 0;
+    padding: 3px 9px;
+    width: auto;
+    font-size: 0.9em;
+    opacity: 0.6;
+}
+
+.stphone-compose-kind--on.menu_button {
+    opacity: 1;
+    outline: 1px solid currentColor;
+}
+
+.stphone-compose-field[hidden] {
+    display: none;
+}

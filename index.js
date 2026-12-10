@@ -6,7 +6,7 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { askCompose, importQuickReplies, replyMode } from './src/outbox.js';
 import {
     ME, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isUserOwner, knownContacts,
-    lastTime, locateBlock, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
+    cardFields, composeCard, lastTime, locateBlock, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
 } from './src/parser.js';
 import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -338,14 +338,28 @@ async function phoneCommand(args, value) {
         let members = splitMembers(arg(args?.members));
         let reply = replyMode(arg(args?.reply));
         if (arg(args?.reply) && !reply) throw new Error('reply 只能写 phone、story 或 none');
+        const kind = arg(args?.type) ? messageKind(arg(args.type)) : 'text';
+        if (!kind) throw new Error('type 只能写 文字、语音、定位、红包、转账、音乐、链接');
+        // 发卡片：把那句话拆进卡片的格子里；能直接拼成卡片就不用再问
+        const fields = kind === 'text' ? null : cardFields(kind, text);
+        const ready = kind === 'text' ? text : (fields.ready ? composeCard(kind, fields.first, fields.second) : '');
         const choices = contactChoices();
-        const known = choices.find((c) => c.contact === to);
+        // 弹窗里先替 user 选上最近聊过的那个人，要换再点
+        const preset = to || !choices.length ? to : choices[0].contact;
+        const known = choices.find((c) => c.contact === preset);
         if (!app) app = known?.app ?? '';
         if (!members.length) members = known?.members ?? [];
-        if (!to || !text) {
-            const picked = await askCompose({ contacts: choices, to, app: app || settings.composeApp || '微信', members, text, reply: reply || settings.composeReply });
+        if (!to || !ready) {
+            const picked = await askCompose({
+                contacts: choices, to: preset, app: app || settings.composeApp || '微信', members, kind,
+                text: kind === 'text' ? text : (kind === 'voice' ? fields.first : ''),
+                first: fields?.first ?? '', second: fields?.second ?? '',
+                reply: reply || settings.composeReply,
+            });
             if (!picked) return '';
             ({ to, app, members, text, reply } = picked);
+        } else {
+            text = ready;
         }
         if (fromBox) {
             box.value = '';
@@ -375,9 +389,10 @@ function registerCommand() {
             named('members', '群聊的成员名单，用顿号隔开（不含你自己）。聊过的群不用写'),
             named('reply', '发出去以后：phone 对方直接在手机里回；story 交给主 AI 接着写剧情；none 先不回', { enumList: ['phone', 'story', 'none'] }),
             named('time', '剧情里的时间 HH:MM。不写就接着最近的手机时间'),
+            named('type', '发什么：文字（默认）、语音、定位、红包、转账、音乐、链接。卡片的两栏用 ｜ 隔开，比如 88｜晚安', { enumList: ['文字', '语音', '定位', '红包', '转账', '音乐', '链接'] }),
         ],
         unnamedArgumentList: [SlashCommandArgument.fromProps({ description: '要说的话。不写就用输入框里已经打好的字', typeList: [ARGUMENT_TYPE.STRING] })],
-        helpString: '<div>互动手机：拿起手机主动给人发消息，发出去就是一段手机对话。</div><div>例：<code>/phone</code>（弹窗选人写内容）；<code>/phone to=斯长留 到家了吗</code>；<code>/phone to="{{char}}" reply=story</code>（内容取输入框里的字，发完交给主 AI）。</div>',
+        helpString: '<div>互动手机：拿起手机主动给人发消息，发出去就是一段手机对话。</div><div>例：<code>/phone</code>（弹窗选人写内容）；<code>/phone to=斯长留 到家了吗</code>；<code>/phone to="{{char}}" reply=story</code>（内容取输入框里的字，发完交给主 AI）；<code>/phone type=红包</code>（弹窗填金额）；<code>/phone to=斯长留 type=语音 我到楼下了</code>。</div>',
     }));
 }
 

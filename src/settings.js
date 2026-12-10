@@ -153,7 +153,7 @@ const HTML = `
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_import_qr"><i class="fa-solid fa-bolt"></i><span>一键导入快捷回复</span></div>
       </div>
-      <small>在输入框上方加两个按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色。发出去就是一段手机对话。不用按钮也行，输入框里打 <code>/phone</code>。</small>
+      <small>在输入框上方加一排按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色；还有语音、定位、红包、转账、歌曲、链接，点了填一下就发。发出去就是一段手机对话。用不上的按钮可以在 Quick Reply 设置里删掉。不用按钮也行，输入框里打 <code>/phone</code>。</small>
       <label>发出去以后
         <select class="text_pole" data-k="composeReply">
           <option value="phone">对方直接在手机里回我（用回短信的 API）</option>
@@ -392,7 +392,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         qrBtn.classList.add('disabled');
         try {
             if (await onImportQuickReplies?.()) {
-                toastr?.success('快捷回复「互动手机」已导入并全局启用，输入框上方多了「发消息」和「发给TA」两个按钮。', '互动手机', { timeOut: 8000 });
+                toastr?.success('快捷回复「互动手机」已导入并全局启用，输入框上方多了一排按钮：发消息、发给TA、语音、定位、红包、转账、歌曲、链接。', '互动手机', { timeOut: 8000 });
             }
         } catch (err) {
             toastr?.error(String(err?.message ?? err), '互动手机：导入快捷回复失败', { timeOut: 10000 });

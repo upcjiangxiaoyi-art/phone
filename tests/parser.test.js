@@ -412,3 +412,28 @@ test('回复里的语音和定位照常是消息；语音可以连发', () => {
     assert.deepEqual(lines.map((l) => l.card?.kind), ['voice', 'voice', 'location']);
     assert.deepEqual(lines.map((l) => l.text), ['[语音：到了]', '[语音：你下来]', '[定位：小区东门｜门卫室旁边]']);
 });
+
+test('主动发卡片：种类中英文都认；两个格子拼成卡片，填得不对是空串', () => {
+    assert.deepEqual(['语音', 'voice', '定位', '位置', '红包', '转账', '音乐', '歌曲', '链接', '文字', 'TEXT', '表情'].map(cards.messageKind),
+        ['voice', 'voice', 'location', 'location', 'redpacket', 'transfer', 'music', 'music', 'link', 'text', 'text', '']);
+    assert.equal(cards.composeCard('voice', ' 我到楼下了 ', '忽略'), '[语音：我到楼下了]');
+    assert.equal(cards.composeCard('location', '小区东门', '门卫室旁边'), '[定位：小区东门｜门卫室旁边]');
+    assert.equal(cards.composeCard('redpacket', '88', ''), '[红包：恭喜发财，大吉大利｜88.00]');
+    assert.equal(cards.composeCard('transfer', '¥200', '打车'), '[转账：200.00｜打车]');
+    assert.equal(cards.composeCard('music', '晴天', '周杰伦'), '[音乐：晴天｜周杰伦]');
+    assert.equal(cards.composeCard('redpacket', '很多', '晚安'), '');
+    assert.equal(cards.composeCard('link', '', '说明'), '');
+    assert.equal(cards.composeCard('text', '你好'), '');
+});
+
+test('主动发卡片：输入框里的一句话拆进两个格子', () => {
+    assert.deepEqual(cards.cardFields('voice', '我到了，你下来'), { first: '我到了，你下来', second: '', ready: true });
+    assert.deepEqual(cards.cardFields('location', '小区东门｜门卫室旁边'), { first: '小区东门', second: '门卫室旁边', ready: true });
+    assert.deepEqual(cards.cardFields('redpacket', '晚安｜88'), { first: '88.00', second: '晚安', ready: true });
+    assert.deepEqual(cards.cardFields('redpacket', '88'), { first: '88.00', second: '', ready: true });
+    assert.deepEqual(cards.cardFields('redpacket', '晚安'), { first: '', second: '晚安', ready: false });
+    assert.deepEqual(cards.cardFields('transfer', '打车回来'), { first: '', second: '打车回来', ready: false });
+    assert.deepEqual(cards.cardFields('music', '晴天 - 周杰伦'), { first: '晴天', second: '周杰伦', ready: true });
+    assert.deepEqual(cards.cardFields('link', '[今晚的月亮]'), { first: '今晚的月亮', second: '', ready: true });
+    assert.deepEqual(cards.cardFields('voice', ''), { first: '', second: '', ready: false });
+});

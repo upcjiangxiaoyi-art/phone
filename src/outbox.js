@@ -1,5 +1,6 @@
 // user 主动发消息用到的界面：发消息的小弹窗，和一键装快捷回复。
 
+import { composeCard } from './parser.js';
 import { getContext, getSettings, saveSettings } from './settings.js';
 
 export const QR_SET_NAME = '互动手机';
@@ -16,6 +17,17 @@ export function replyMode(value) {
     return REPLY_MODES.some(([key]) => key === v) ? v : '';
 }
 
+/** 能主动发的东西。文字和语音写在一个大框里，其余的填两个格子。 */
+export const SEND_KINDS = [
+    { kind: 'text', label: '文字', icon: '💬', hint: '想说的话。一行一条消息' },
+    { kind: 'voice', label: '语音', icon: '🎤', hint: '语音里说的话（对方听到的内容）' },
+    { kind: 'location', label: '定位', icon: '📍', first: '地点', second: '详细地址（可不写）' },
+    { kind: 'redpacket', label: '红包', icon: '🧧', first: '金额', second: '祝福语（可不写）', money: true },
+    { kind: 'transfer', label: '转账', icon: '¥', first: '金额', second: '备注（可不写）', money: true },
+    { kind: 'music', label: '音乐', icon: '♪', first: '歌名', second: '歌手（可不写）' },
+    { kind: 'link', label: '链接', icon: '🔗', first: '标题', second: '一句话说明（可不写）' },
+];
+
 function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -29,13 +41,25 @@ function field(label, input) {
     return wrap;
 }
 
+/** 和 field 一样的排版，但里面是一排按钮，不能包在 label 里（点标题会误触第一个按钮）。 */
+function group(label, node) {
+    const wrap = el('div', 'stphone-compose-field');
+    wrap.append(el('span', '', label), node);
+    return wrap;
+}
+
 /**
  * 弹出"发消息"的小窗。
  * @param {object} init
  * @param {{contact: string, app: string, members: string[]}[]} init.contacts 可以直接点的联系人
- * @returns {Promise<{to: string, app: string, members: string[], text: string, reply: string} | null>} 取消了是 null
+ * @param {string} [init.kind] 一开始选中发什么：text / voice / location / redpacket / transfer / music / link
+ * @param {string} [init.text] 文字或语音的内容
+ * @param {string} [init.first] 卡片第一格（地点、金额、歌名、标题）
+ * @param {string} [init.second] 卡片第二格
+ * @returns {Promise<{to: string, app: string, members: string[], text: string, reply: string} | null>}
+ *   text 是可以直接写进正文的内容（卡片已经拼成方括号）；取消了是 null
  */
-export async function askCompose({ contacts = [], to = '', app = '', members = [], text = '', reply = 'phone' } = {}) {
+export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone' } = {}) {
     const ctx = getContext();
     const root = el('div', 'stphone-compose');
     root.append(el('h3', '', '📱 发消息'));
@@ -54,8 +78,45 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     membersInput.value = members.join('、');
     const textInput = el('textarea', 'text_pole');
     textInput.rows = 3;
-    textInput.placeholder = '想说的话。一行一条消息';
     textInput.value = text;
+    const firstInput = el('input', 'text_pole');
+    firstInput.type = 'text';
+    firstInput.value = first;
+    const secondInput = el('input', 'text_pole');
+    secondInput.type = 'text';
+    secondInput.value = second;
+    const textField = field('说什么', textInput);
+    const firstField = field('', firstInput);
+    const secondField = field('', secondInput);
+
+    // 发什么：一排可以点的种类，下面的格子跟着换
+    let current = SEND_KINDS.find((k) => k.kind === kind) ?? SEND_KINDS[0];
+    const kinds = el('div', 'stphone-compose-kinds');
+    const body = () => (current.first ? firstInput : textInput);
+    const showKind = () => {
+        for (const chip of kinds.children) chip.classList.toggle('stphone-compose-kind--on', chip.dataset.kind === current.kind);
+        textField.hidden = !!current.first;
+        firstField.hidden = !current.first;
+        secondField.hidden = !current.second;
+        textField.firstChild.textContent = current.kind === 'voice' ? '语音里说什么' : '说什么';
+        textInput.placeholder = current.hint ?? '';
+        firstField.firstChild.textContent = current.first ?? '';
+        secondField.firstChild.textContent = (current.second ?? '').replace('（可不写）', '');
+        secondInput.placeholder = current.second?.includes('可不写') ? '可不写' : '';
+        firstInput.inputMode = current.money ? 'decimal' : 'text';
+    };
+    for (const item of SEND_KINDS) {
+        const chip = el('button', 'menu_button stphone-compose-kind', `${item.icon} ${item.label}`);
+        chip.type = 'button';
+        chip.dataset.kind = item.kind;
+        chip.addEventListener('click', () => {
+            current = item;
+            showKind();
+            body().focus();
+        });
+        kinds.append(chip);
+    }
+    showKind();
     const replySelect = el('select', 'text_pole');
     for (const [value, label] of REPLY_MODES) {
         const option = el('option', '', label);
@@ -68,7 +129,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         toInput.value = c.contact;
         if (c.app) appInput.value = c.app;
         membersInput.value = (c.members ?? []).join('、');
-        (textInput.value.trim() ? toInput : textInput).focus();
+        body().focus();
     };
     const chips = el('div', 'stphone-compose-chips');
     for (const c of contacts) {
@@ -87,7 +148,10 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     root.append(
         field('发给谁', toInput),
         chips,
-        field('说什么', textInput),
+        group('发什么', kinds),
+        textField,
+        firstField,
+        secondField,
         field('用哪个 app', appInput),
         field('群成员', membersInput),
         field('发出去以后', replySelect),
@@ -97,22 +161,31 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     // 改了内容，上一次的提示就不作数了
     root.addEventListener('input', () => { error.textContent = ''; });
 
+    // 把填的东西变成能写进正文的一段；填得不对就说哪里不对
+    const content = () => {
+        if (current.kind === 'text') return { text: textInput.value.trim(), problem: '还没写要说的话' };
+        if (current.kind === 'voice') return { text: composeCard('voice', textInput.value.replace(/\s*\n\s*/g, ' ')), problem: '还没写语音里说的话' };
+        return {
+            text: composeCard(current.kind, firstInput.value, current.second ? secondInput.value : ''),
+            problem: current.money ? '金额要填一个大于 0 的数字' : `${current.first}不能空着`,
+        };
+    };
     const read = () => ({
         to: toInput.value.trim(),
         app: appInput.value.trim(),
         members: membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
-        text: textInput.value.trim(),
+        text: content().text,
         reply: replySelect.value,
     });
     const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
         okButton: '发送',
         cancelButton: '取消',
-        onOpen: () => (toInput.value ? textInput : toInput).focus(),
+        onOpen: () => (toInput.value ? body() : toInput).focus(),
         onClosing: (popup) => {
             if (popup.result !== ctx.POPUP_RESULT.AFFIRMATIVE) return true;
             const v = read();
-            error.textContent = !v.to ? '还没写发给谁' : !v.text ? '还没写要说的话' : '';
-            if (error.textContent) (v.to ? textInput : toInput).focus();
+            error.textContent = !v.to ? '还没写发给谁' : !v.text ? content().problem : '';
+            if (error.textContent) (v.to ? body() : toInput).focus();
             return !error.textContent;
         },
     });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { messageKind } from '../src/parser.js';
 import { WORLDBOOK_NAME, applySpeakRule } from '../src/worldbook.js';
 
 const load = async () => JSON.parse(await readFile(new URL(`../worldbook/${WORLDBOOK_NAME}.json`, import.meta.url), 'utf8'));
@@ -39,8 +40,17 @@ test('自带快捷回复：两个按钮都走 /phone 命令，格式是酒馆认
     const data = JSON.parse(await readFile(new URL('../quickreply/互动手机.json', import.meta.url), 'utf8'));
     assert.equal(data.version, 2);
     assert.equal(data.name, '互动手机');
-    assert.deepEqual(data.qrList.map((q) => [q.label, q.message]), [['发消息', '/phone'], ['发给TA', '/phone to="{{char}}"']]);
-    assert.deepEqual(data.qrList.map((q) => q.id), [1, 2]);
-    assert.equal(data.idIndex, 2);
+    assert.deepEqual(data.qrList.map((q) => [q.label, q.message]), [
+        ['发消息', '/phone'], ['发给TA', '/phone to="{{char}}"'],
+        ['语音', '/phone type=语音'], ['定位', '/phone type=定位'], ['红包', '/phone type=红包'],
+        ['转账', '/phone type=转账'], ['歌曲', '/phone type=音乐'], ['链接', '/phone type=链接'],
+    ]);
+    assert.deepEqual(data.qrList.map((q) => q.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(data.idIndex, 8);
+    // 按钮上写的种类，/phone 都得认
+    for (const q of data.qrList) {
+        const type = q.message.match(/type=(\S+)/)?.[1];
+        if (type) assert.ok(messageKind(type) && messageKind(type) !== 'text', type);
+    }
     for (const q of data.qrList) assert.ok(q.title && q.icon && q.showLabel);
 });

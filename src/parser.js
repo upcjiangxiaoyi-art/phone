@@ -545,3 +545,42 @@ export function recentPhoneTime(texts) {
     }
     return '';
 }
+
+const KIND_NAMES = { text: 'text', 文字: 'text', 消息: 'text', ...CARD_KINDS, ...Object.fromEntries(Object.keys(CARD_LABELS).map((k) => [k, k])) };
+const MONEY_KINDS = new Set(['transfer', 'redpacket']);
+
+/** "语音"、"voice"、"红包"…… -> 消息种类；"文字" 和 "text" 是普通消息；不认识返回空串。 */
+export function messageKind(name) {
+    return KIND_NAMES[String(name ?? '').trim().toLowerCase()] ?? '';
+}
+
+/**
+ * 用两个格子里填的内容拼一条卡片消息（语音只有第一格）。填得不对返回空串：金额不是正数，或者第一格空着。
+ * @param {string} kind transfer / redpacket / music / link / location / voice
+ */
+export function composeCard(kind, first, second = '') {
+    if (!CARD_LABELS[kind]) return '';
+    const a = String(first ?? '').trim();
+    const b = String(second ?? '').trim();
+    if (MONEY_KINDS.has(kind)) {
+        const amount = parseAmount(a);
+        return amount ? formatCard({ kind, amount, title: '', note: b, state: '' }) : '';
+    }
+    return a ? formatCard({ kind, amount: '', title: a, note: kind === 'voice' ? '' : b, state: '' }) : '';
+}
+
+/**
+ * 把一句话当成某种卡片的内容来读：字段用 ｜ 隔开，和写在方括号里一样（"88｜晚安"、"晴天 - 周杰伦"）。
+ * @returns {{first: string, second: string, ready: boolean}} 两个格子里该填什么；ready 表示已经能直接发了
+ */
+export function cardFields(kind, text) {
+    const raw = String(text ?? '').replace(/[[\]【】\r\n]+/g, ' ').trim();
+    if (!raw || !CARD_LABELS[kind]) return { first: '', second: '', ready: false };
+    const card = parseCard(`[${CARD_LABELS[kind]}：${raw}]`);
+    if (!card) return { first: '', second: '', ready: false };
+    if (MONEY_KINDS.has(kind)) {
+        // 没写金额的话，整句当成备注 / 祝福语，金额留给 user 填
+        return card.amount ? { first: card.amount, second: card.note, ready: true } : { first: '', second: [card.title, card.note].filter(Boolean).join(' '), ready: false };
+    }
+    return { first: card.title, second: card.note, ready: true };
+}
