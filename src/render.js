@@ -1,6 +1,6 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
-import { findPhoneBlocks, isMine, isUserOwner, parseLines, replaceBlocks } from './parser.js';
+import { findPhoneBlocks, isLocalImageUrl, isMine, isUserOwner, parseLines, replaceBlocks } from './parser.js';
 import { getContext, getSettings } from './settings.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
@@ -14,7 +14,7 @@ export function blockState(message, blockIndex) {
     let floor = floorStates.get(message);
     if (!floor) floorStates.set(message, (floor = new Map()));
     let st = floor.get(blockIndex);
-    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '' }));
+    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map() }));
     return st;
 }
 
@@ -26,7 +26,7 @@ export function resetFloorState(message) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onRetry() {}, onStop() {} };
+let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -57,7 +57,50 @@ function isLatestFloor(mesId) {
     return mesId === getContext().chat.length - 1;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown }) {
+/**
+ * 图片消息的气泡。有本地地址就显示图；没有就显示描述卡片，
+ * 开了生图时点一下卡片可以（重新）生成。
+ */
+function imageBubble(line, { st, pool, canGenerate }) {
+    const { desc, url } = line.image;
+    const box = el('div', 'stphone-bubble stphone-photo');
+    const card = () => {
+        const state = st?.images.get(desc);
+        box.classList.add('stphone-photo--empty');
+        box.replaceChildren(el('div', 'stphone-photo-desc', `🖼 ${desc}`));
+        let status = '';
+        if (state?.pending) status = '图片生成中…';
+        else if (state?.error) status = `生成失败：${state.error}${canGenerate ? '（点这里重试）' : ''}`;
+        else if (canGenerate) status = '点这里生成图片';
+        if (status) box.append(el('div', 'stphone-photo-status', status));
+        if (state?.pending) box.classList.add('stphone-photo--pending');
+        else if (canGenerate) box.dataset.imgDesc = desc;
+    };
+    if (!isLocalImageUrl(url)) {
+        card();
+        return box;
+    }
+    let img = pool?.get(url);
+    if (img) {
+        pool.delete(url);
+    } else {
+        img = el('img');
+        img.alt = desc;
+        img.title = desc;
+        img.decoding = 'async';
+        img.src = url;
+    }
+    // 图片文件没了（或者地址是 AI 自己编的）就退回描述卡片
+    img.onerror = card;
+    img.onload = () => {
+        const body = box.closest('.stphone-body');
+        if (body && body.scrollHeight - body.scrollTop - body.clientHeight < img.clientHeight + 80) scrollToEnd(body);
+    };
+    box.append(img);
+    return box;
+}
+
+function buildRows(lines, block, userName, { showNames, lastShown, images }) {
     const frag = document.createDocumentFragment();
     let shown = lastShown;
     for (const line of lines) {
@@ -75,8 +118,8 @@ function buildRows(lines, block, userName, { showNames, lastShown }) {
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
         if (!mine && showNames) wrap.append(el('div', 'stphone-name', line.sender));
-        const bubble = el('div', 'stphone-bubble', line.text);
-        if (line.time) bubble.title = line.time;
+        const bubble = line.image ? imageBubble(line, images ?? {}) : el('div', 'stphone-bubble', line.text);
+        if (line.time && !line.image) bubble.title = line.time;
         wrap.append(bubble);
         row.append(wrap);
         frag.append(row);
@@ -102,7 +145,10 @@ function paintPanel(root, mesId, message, block) {
 
     const body = root.querySelector('.stphone-body');
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null });
+    // 已经加载过的图片节点留着复用，重画时不闪
+    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
+    const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
@@ -207,7 +253,12 @@ function buildPanel(mesId, message, block) {
     root.addEventListener('click', (e) => {
         // 不让点击冒到酒馆（点击即编辑、滑动等）
         e.stopPropagation();
+        if (!(e.target instanceof Element)) return;
         if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
+        const card = e.target.closest('.stphone-photo[data-img-desc]');
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        const img = e.target.closest('.stphone-photo img');
+        if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
     });
     for (const type of ['keydown', 'keyup', 'keypress']) {
         root.addEventListener(type, (e) => e.stopPropagation());

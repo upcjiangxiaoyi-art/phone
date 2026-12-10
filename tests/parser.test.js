@@ -5,13 +5,18 @@ import {
     appendLines,
     buildMyLines,
     findPhoneBlocks,
+    formatImage,
     formatLine,
+    isLocalImageUrl,
     isMine,
     isUserOwner,
     locateBlock,
+    parseImage,
     parseLines,
     parseReply,
     replaceBlocks,
+    setImageUrl,
+    stripImageUrls,
 } from '../src/parser.js';
 
 const SAMPLE = `他看了眼手机。
@@ -124,4 +129,53 @@ test('手机主人判定', () => {
     assert.equal(isMine({ type: 'msg', sender: '斯长留' }, other, '小明'), true);
     assert.equal(isMine({ type: 'msg', sender: '林' }, other, '小明'), false);
     assert.equal(isMine({ type: 'msg', sender: '我' }, { owner: 'user' }, '小明'), true);
+});
+
+test('图片消息：解析描述和地址', () => {
+    assert.deepEqual(parseImage('[图片：窗外的雨夜]'), { desc: '窗外的雨夜', url: '' });
+    assert.deepEqual(parseImage('【图片: a cat】(/user/images/A%20B/x.png)'), { desc: 'a cat', url: '/user/images/A B/x.png' });
+    assert.equal(parseImage('看这张[图片：猫]'), null);
+    assert.equal(parseImage('[图片：]'), null);
+    const [line] = parseLines('[23:01] 斯长留：[图片：车窗上的雨]');
+    assert.deepEqual(line.image, { desc: '车窗上的雨', url: '' });
+    assert.equal(parseLines('[23:01] 斯长留：到了')[0].image, undefined);
+});
+
+test('图片消息：地址编码后能原样读回', () => {
+    const text = formatImage('一只猫]在窗台', '/user/images/小 明(1)/phone_1.png');
+    assert.equal(text, '[图片：一只猫 在窗台](/user/images/%E5%B0%8F%20%E6%98%8E%281%29/phone_1.png)');
+    assert.deepEqual(parseImage(text), { desc: '一只猫 在窗台', url: '/user/images/小 明(1)/phone_1.png' });
+});
+
+test('只认酒馆本地的图片地址', () => {
+    assert.equal(isLocalImageUrl('/user/images/A/x.png'), true);
+    assert.equal(isLocalImageUrl('user/images/A B/x.JPG'), true);
+    assert.equal(isLocalImageUrl('https://evil.example/x.png'), false);
+    assert.equal(isLocalImageUrl('//evil.example/x.png'), false);
+    assert.equal(isLocalImageUrl('/user/../secrets.png'), false);
+    assert.equal(isLocalImageUrl('javascript:alert(1)'), false);
+    assert.equal(isLocalImageUrl(''), false);
+});
+
+test('图片生成后把地址补回正文', () => {
+    const text = '<phone app="微信" owner="user" contact="A">\n[23:00] A：看\n[23:01] A：[图片：雨]\n[23:02] A：[图片：雨]\n</phone>';
+    const once = setImageUrl(text, 0, '雨', '/user/images/A/1.png');
+    assert.equal(once, text.replace('[23:01] A：[图片：雨]', '[23:01] A：[图片：雨](/user/images/A/1.png)'));
+    const twice = setImageUrl(once, 0, '雨', '/user/images/A/2.png');
+    assert.match(twice, /\[23:02\] A：\[图片：雨\]\(\/user\/images\/A\/2\.png\)/);
+    assert.equal(setImageUrl(twice, 0, '雨', '/x.png'), null);
+    assert.equal(setImageUrl(text, 0, '雪', '/x.png'), null);
+    // 序号对不上时去别的块找；AI 编的外链当作没图
+    const two = `<phone app="短信" contact="B">\nB：在\n</phone>${text.replace('[23:01] A：[图片：雨]', '[23:01] A：[图片：雨](https://x.example/a.png)')}`;
+    assert.match(setImageUrl(two, 0, '雨', '/user/images/A/3.png'), /\[23:01\] A：\[图片：雨\]\(\/user\/images\/A\/3\.png\)/);
+});
+
+test('给模型看的文本去掉图片地址', () => {
+    assert.equal(stripImageUrls('A：[图片：雨](/user/images/A/1.png)\n[链接](http://a.b)'), 'A：[图片：雨]\n[链接](http://a.b)');
+});
+
+test('模型回复里的图片消息只留描述', () => {
+    const { lines } = parseReply('[23:01] A：[图片：车窗上的雨](http://fake/x.png)\n[图片：一杯热茶]', { contact: 'A', threadLines: parseLines('[23:00] 我：在干嘛') });
+    assert.deepEqual(lines.map(formatLine), ['[23:01] A：[图片：车窗上的雨]', '[23:01] A：[图片：一杯热茶]']);
+    assert.deepEqual(lines.map((l) => l.image), [{ desc: '车窗上的雨', url: '' }, { desc: '一杯热茶', url: '' }]);
 });

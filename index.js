@@ -2,7 +2,8 @@
 // 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
 
 import { fetchCustomModels, generate } from './src/api.js';
-import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply } from './src/parser.js';
+import { generateImage } from './src/images.js';
+import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setImageUrl } from './src/parser.js';
 import { buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
@@ -23,6 +24,41 @@ function commit(message, text) {
 }
 
 /**
+ * 给一条 [图片：描述] 消息生成图片，成功后把本地地址补回正文。
+ * 不挡输入框：图片慢慢出，聊天照常继续。
+ */
+async function requestImage(message, blockIndex, desc) {
+    const st = blockState(message, blockIndex);
+    if (st.images.get(desc)?.pending) return;
+    st.images.set(desc, { pending: true, error: '' });
+    refreshPanel(message, blockIndex);
+    try {
+        const url = await generateImage(desc);
+        if (getContext().chat.indexOf(message) < 0) return;
+        const next = setImageUrl(message.mes, blockIndex, desc, url);
+        if (next === null) throw new Error('正文被改过，找不到这条图片消息了');
+        commit(message, next);
+        st.images.delete(desc);
+        refreshPanel(message, blockIndex);
+        await getContext().saveChat();
+    } catch (err) {
+        st.images.set(desc, { pending: false, error: String(err?.message ?? err) });
+        console.error(LOG, '生图失败', err);
+        refreshPanel(message, blockIndex);
+    }
+}
+
+async function zoomImage(src, desc) {
+    const ctx = getContext();
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = desc;
+    img.title = desc;
+    img.className = 'stphone-zoom';
+    await ctx.callGenericPopup(img, ctx.POPUP_TYPE.DISPLAY, '', { wide: true, large: true });
+}
+
+/**
  * @param {object} message 楼层消息对象
  * @param {number} blockIndex 这一楼里第几个 <phone>
  * @param {Promise<void>} [earlierSave] 还在进行中的存档，写回复前先等它
@@ -39,6 +75,7 @@ async function requestReply(message, blockIndex, earlierSave) {
 
     let frame = 0;
     let written = false;
+    let photos = [];
     const release = () => {
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
@@ -78,6 +115,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         if (!target) throw new Error('正文被改过，找不到这段对话了');
         commit(message, appendLines(message.mes, target.index, reply.map(formatLine)));
         written = true;
+        if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).map((l) => ({ index: target.index, desc: l.image.desc }));
     } catch (err) {
         if (err?.name !== 'AbortError') {
             st.error = String(err?.message ?? err);
@@ -88,6 +126,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         release();
     }
 
+    for (const photo of photos) requestImage(message, photo.index, photo.desc);
     if (written) {
         await earlierSave;
         if (getContext().chat.indexOf(message) >= 0) await getContext().saveChat();
@@ -170,10 +209,21 @@ function bindEvents() {
 async function init() {
     getSettings();
     applySkin();
-    setHandlers({ onSend, onRetry: (message, blockIndex) => requestReply(message, blockIndex), onStop });
+    setHandlers({
+        onSend,
+        onRetry: (message, blockIndex) => requestReply(message, blockIndex),
+        onStop,
+        onImage: requestImage,
+        onZoom: zoomImage,
+    });
     mountSettings({
         onChange: (key) => {
             if (key === 'skin') applySkin();
+            // 开关生图后，描述卡片上"点这里生成"的提示要跟着变
+            if (key === 'imageEnabled' && getSettings().enabled) {
+                restoreAll();
+                renderAll();
+            }
             if (key === 'enabled') {
                 if (getSettings().enabled) renderAll();
                 else {
@@ -184,6 +234,7 @@ async function init() {
         },
         onTest: () => generate([{ role: 'user', content: '这是一次连接测试，请只回复两个字：收到' }]),
         onFetchModels: fetchCustomModels,
+        onTestImage: async () => zoomImage(await generateImage('一只橘猫趴在窗台上晒太阳，窗外是傍晚的街道'), '测试图片'),
     });
     bindEvents();
     renderAll();

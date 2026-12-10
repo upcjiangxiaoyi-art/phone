@@ -11,6 +11,8 @@ export const DEFAULT_PRESET = `你在一段互动小说里负责扮演手机聊�
 4. 输出格式：每条消息单独一行，写成 [HH:MM] 名字：内容 。时间接着线程最后一条往后顺延；线程里没有时间就不写时间。
 5. 除了消息行，不要输出任何别的文字、标签或解释。`;
 
+export const DEFAULT_IMAGE_RULE = `6. 对方会发图片的时候（自拍、随手拍、截图、表情包等），那条消息单独一行写成 [HH:MM] 名字：[图片：画面描述] 。画面描述只写镜头里看得到的东西：人物外貌和衣着、动作、场景、光线，不写心理和剧情，后面不要加链接。不要每次都发图，只在这个人此刻真的会发图时才发，一次最多一张。`;
+
 export const defaults = Object.freeze({
     enabled: true,
     apiMode: 'main', // main | profile | custom
@@ -26,6 +28,14 @@ export const defaults = Object.freeze({
     includeWorldInfo: true,
     preset: DEFAULT_PRESET,
     skin: 'light',
+    imageEnabled: false,
+    imageSource: 'tavern', // tavern | custom
+    imageUrl: '',
+    imageKey: '',
+    imageModel: '',
+    imageSize: '',
+    imageTemplate: '{{prompt}}',
+    imageRule: DEFAULT_IMAGE_RULE,
 });
 
 export function getContext() {
@@ -68,14 +78,14 @@ const HTML = `
           <option value="custom">自定义 OpenAI 兼容接口</option>
         </select>
       </label>
-      <div data-mode="main"><small>直接用酒馆现在连着的 API 发一次独立请求，不带主预设。</small></div>
-      <div data-mode="profile">
+      <div data-when="apiMode=main"><small>直接用酒馆现在连着的 API 发一次独立请求，不带主预设。</small></div>
+      <div data-when="apiMode=profile">
         <label>连接预设
           <select class="text_pole" id="stphone_profile"></select>
         </label>
         <small>在酒馆「API 连接 → 连接预设」里建好，这里选一个专门回短信。密钥走酒馆后端，不经过浏览器。</small>
       </div>
-      <div data-mode="custom">
+      <div data-when="apiMode=custom">
         <label>接口地址<input class="text_pole" type="text" data-k="customUrl" placeholder="https://example.com/v1"></label>
         <label>密钥<input class="text_pole" type="password" data-k="customKey" autocomplete="off"></label>
         <label>模型
@@ -105,6 +115,37 @@ const HTML = `
       </label>
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_reset_preset"><i class="fa-solid fa-rotate-left"></i><span>恢复默认预设</span></div>
+      </div>
+
+      <h4>图片</h4>
+      <label class="checkbox_label"><input type="checkbox" data-k="imageEnabled"><span>对方可以发图片（需要生图接口）</span></label>
+      <div data-when="imageEnabled=true">
+        <label>生图来源
+          <select class="text_pole" data-k="imageSource">
+            <option value="tavern">酒馆自带的「图像生成」扩展</option>
+            <option value="custom">自定义 OpenAI 兼容生图接口</option>
+          </select>
+        </label>
+        <div data-when="imageSource=tavern"><small>用酒馆「图像生成」扩展里配好的来源、模型和画风前缀出图。先在那边确认能正常生成。</small></div>
+        <div data-when="imageSource=custom">
+          <label>接口地址<input class="text_pole" type="text" data-k="imageUrl" placeholder="https://example.com/v1"></label>
+          <label>密钥<input class="text_pole" type="password" data-k="imageKey" autocomplete="off"></label>
+          <div class="flex-container">
+            <label class="flex1">模型<input class="text_pole" type="text" data-k="imageModel" placeholder="模型名"></label>
+            <label class="flex1">尺寸（可空）<input class="text_pole" type="text" data-k="imageSize" placeholder="1024x1024"></label>
+          </div>
+          <small>请求发到 地址/images/generations，浏览器直连，密钥明文存在酒馆的 settings.json 里。</small>
+        </div>
+        <label>生图提示词模板（{{prompt}} 是模型写的画面描述）
+          <input class="text_pole" type="text" data-k="imageTemplate" placeholder="{{prompt}}">
+        </label>
+        <label>给回短信模型的发图规则（接在插件预设后面）
+          <textarea class="text_pole textarea_compact" rows="4" data-k="imageRule"></textarea>
+        </label>
+        <div class="flex-container">
+          <div class="menu_button menu_button_icon" id="stphone_test_image"><i class="fa-solid fa-image"></i><span>测试生图</span></div>
+          <div class="menu_button menu_button_icon" id="stphone_reset_image_rule"><i class="fa-solid fa-rotate-left"></i><span>恢复默认发图规则</span></div>
+        </div>
       </div>
 
       <h4>外观</h4>
@@ -138,8 +179,9 @@ function writeInput(el, value) {
  * @param {(key: string) => void} hooks.onChange 某项设置改了之后
  * @param {() => Promise<string>} hooks.onTest 测试连接，返回模型的回话
  * @param {() => Promise<string[]>} hooks.onFetchModels 拉自定义接口的模型列表
+ * @param {() => Promise<void>} hooks.onTestImage 测试生图，成功后自己把图弹出来
  */
-export function mountSettings({ onChange, onTest, onFetchModels }) {
+export function mountSettings({ onChange, onTest, onFetchModels, onTestImage }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -147,9 +189,11 @@ export function mountSettings({ onChange, onTest, onFetchModels }) {
     const settings = getSettings();
     const toastr = globalThis.toastr;
 
+    // data-when="设置项=值"：只在该设置项等于这个值时显示
     const syncMode = () => {
-        for (const el of root.querySelectorAll('[data-mode]')) {
-            el.style.display = el.dataset.mode === settings.apiMode ? '' : 'none';
+        for (const el of root.querySelectorAll('[data-when]')) {
+            const [key, value] = el.dataset.when.split('=');
+            el.style.display = String(settings[key]) === value ? '' : 'none';
         }
     };
 
@@ -158,7 +202,7 @@ export function mountSettings({ onChange, onTest, onFetchModels }) {
         el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => {
             settings[el.dataset.k] = readInput(el);
             saveSettings();
-            if (el.dataset.k === 'apiMode') syncMode();
+            syncMode();
             onChange?.(el.dataset.k);
         });
     }
@@ -184,6 +228,26 @@ export function mountSettings({ onChange, onTest, onFetchModels }) {
         settings.preset = DEFAULT_PRESET;
         writeInput(root.querySelector('[data-k="preset"]'), DEFAULT_PRESET);
         saveSettings();
+    });
+
+    root.querySelector('#stphone_reset_image_rule').addEventListener('click', () => {
+        settings.imageRule = DEFAULT_IMAGE_RULE;
+        writeInput(root.querySelector('[data-k="imageRule"]'), DEFAULT_IMAGE_RULE);
+        saveSettings();
+    });
+
+    const imageBtn = root.querySelector('#stphone_test_image');
+    imageBtn.addEventListener('click', async () => {
+        if (imageBtn.classList.contains('disabled')) return;
+        imageBtn.classList.add('disabled');
+        toastr?.info('正在生成测试图片…', '互动手机');
+        try {
+            await onTestImage();
+        } catch (err) {
+            toastr?.error(String(err?.message ?? err), '互动手机：生图失败', { timeOut: 10000 });
+        } finally {
+            imageBtn.classList.remove('disabled');
+        }
     });
 
     const testBtn = root.querySelector('#stphone_test');

@@ -1,7 +1,7 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
-import { ME, findPhoneBlocks, formatLine, parseLines, replaceBlocks } from './parser.js';
-import { DEFAULT_PRESET, getContext, getSettings } from './settings.js';
+import { ME, findPhoneBlocks, formatLine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
+import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
 
@@ -52,7 +52,7 @@ function recentStory(ctx, mesId, block, count) {
                 ? `（{{user}} 在这时拿起手机，用${b.app}和${b.contact || '对方'}聊天，内容见下方线程）`
                 : src.slice(b.start, b.end)))
             : src).trim();
-        if (text) parts.unshift(`${m.name}：${text}`);
+        if (text) parts.unshift(`${m.name}：${stripImageUrls(text)}`);
     }
     return parts.join('\n\n');
 }
@@ -77,6 +77,7 @@ export async function buildMessages(mesId, blockIndex) {
     const fields = ctx.getCharacterCardFields?.() ?? {};
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
+    if (settings.imageEnabled) system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
     if (settings.includeCard) {
         const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
             .filter(Boolean)
@@ -88,7 +89,7 @@ export async function buildMessages(mesId, blockIndex) {
         system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields)));
     }
 
-    const thread = lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n');
+    const thread = stripImageUrls(lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n'));
     const lastMine = [...lines].reverse().find((l) => l.type === 'msg');
     const ask = lastMine?.sender === ME
         ? `现在以「${contact}」的身份回复"我"刚发的消息。只输出新的消息行。`

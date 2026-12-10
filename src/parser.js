@@ -7,6 +7,9 @@ const ATTR_RE = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'>]
 const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】]\s*([^:：]{1,24}?)\s*[:：]\s*(.*)$/;
 const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 
+const IMAGE_RE = /^[[【]\s*(?:图片|照片|image)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
+const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
+
 function pad2(n) {
     return String(n).padStart(2, '0');
 }
@@ -43,16 +46,53 @@ export function findPhoneBlocks(text) {
     return blocks;
 }
 
+/**
+ * 图片消息写成 [图片：画面描述]，生成后在后面接上地址：[图片：画面描述](/user/images/...)。
+ * @returns {{desc: string, url: string} | null}
+ */
+export function parseImage(text) {
+    const m = String(text ?? '').trim().match(IMAGE_RE);
+    if (!m || !m[1]) return null;
+    let url = m[2] ?? '';
+    try {
+        url = decodeURI(url);
+    } catch { /* 不是合法编码就原样用 */ }
+    return { desc: m[1], url };
+}
+
+export function formatImage(desc, url = '') {
+    const clean = String(desc ?? '').replace(/[\]】\r\n]+/g, ' ').trim();
+    const link = url ? `(${encodeURI(url).replace(/\(/g, '%28').replace(/\)/g, '%29')})` : '';
+    return `[图片：${clean}]${link}`;
+}
+
+/** 只显示存在酒馆本地的图，AI 自己编的外链不加载。 */
+export function isLocalImageUrl(url) {
+    const u = String(url ?? '');
+    return /^\/?[^/\\:?#][^:?#\\]*\.(png|jpe?g|webp|gif)$/i.test(u) && !u.includes('..');
+}
+
+/** 给模型看的文本里不带图片地址，省 token 也免得它学着编链接。 */
+export function stripImageUrls(text) {
+    return String(text ?? '').replace(IMAGE_URL_RE, '$1');
+}
+
+function withImage(line) {
+    const image = parseImage(line.text);
+    if (image) line.image = image;
+    return line;
+}
+
 export function parseLine(line) {
     const s = String(line ?? '').trim();
     if (!s) return null;
     let m = s.match(TIMED_LINE_RE);
     if (m) {
-        return { type: 'msg', time: `${pad2(m[1])}:${m[2]}`, sender: m[3].trim(), text: m[4].trim() };
+        return withImage({ type: 'msg', time: `${pad2(m[1])}:${m[2]}`, sender: m[3].trim(), text: m[4].trim() });
     }
     m = s.match(PLAIN_LINE_RE);
     if (m) {
-        return { type: 'msg', time: '', sender: m[1].trim(), text: m[2].trim() };
+        return withImage({ type: 'msg', time: '', sender: m[1].trim(), text: m[2].trim() });
     }
     return { type: 'note', text: s };
 }
@@ -84,6 +124,28 @@ export function appendLines(text, blockIndex, lines) {
     if (!block || !lines.length) return block ? src : null;
     const body = block.body.replace(/\s+$/, '');
     return `${src.slice(0, block.bodyStart)}${body}\n${lines.join('\n')}\n${src.slice(block.bodyEnd)}`;
+}
+
+/**
+ * 图片生成好之后，把地址补到那条 [图片：描述] 后面。
+ * 先找第 blockIndex 个块，找不到再找别的块；都没有返回 null。
+ */
+export function setImageUrl(text, blockIndex, desc, url) {
+    const src = String(text ?? '');
+    const blocks = findPhoneBlocks(src);
+    const order = [blocks[blockIndex], ...blocks.filter((b) => b.index !== blockIndex)].filter(Boolean);
+    for (const block of order) {
+        const rows = block.body.split('\n');
+        const at = rows.findIndex((row) => {
+            const line = parseLine(row);
+            return line?.image && line.image.desc === desc && !isLocalImageUrl(line.image.url);
+        });
+        if (at < 0) continue;
+        const line = parseLine(rows[at]);
+        rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
+        return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
+    }
+    return null;
 }
 
 /**
@@ -171,6 +233,12 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             line = { type: 'msg', time: '', sender: contact || '对方', text: sanitizeText(parsed.text) };
         }
         if (!line.text) return;
+        // 模型发的图片消息只留描述，地址等真的生成出来再补
+        const image = parseImage(line.text);
+        if (image) {
+            line.text = formatImage(image.desc);
+            line.image = { desc: parseImage(line.text).desc, url: '' };
+        }
         if (base) {
             if (!line.time) line.time = addMinutes(clock, clock === base ? 1 : 0);
             clock = line.time;
