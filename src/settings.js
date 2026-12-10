@@ -1,5 +1,7 @@
 // 设置的默认值、读写，以及扩展面板里的配置页。
 
+import { WORLDBOOK_NAME, applySpeakRule } from './worldbook.js';
+
 export const SETTINGS_KEY = 'interactive_phone';
 
 export const DEFAULT_PRESET = `你在一段互动小说里负责扮演手机聊天中的"对方"。{{user}} 正在用手机上的【{{app}}】和【{{contact}}】聊天，线程里发送者为"我"的消息都是 {{user}} 发的。
@@ -48,6 +50,7 @@ export const defaults = Object.freeze({
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
     imageRule: DEFAULT_IMAGE_RULE,
     cardsEnabled: true, // 回短信的模型可以发转账、红包、音乐、链接卡片，也能收 / 退 user 发的
+    speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
     visionEnabled: true, // user 发的图片交给回短信的模型看（要多模态模型）；关掉就靠 user 自己写的说明
 });
 
@@ -81,7 +84,6 @@ export function applySkin() {
     document.documentElement.dataset.stphoneSkin = getSettings().skin || 'light';
 }
 
-const WORLDBOOK_NAME = '互动手机';
 
 /**
  * 把插件自带的世界书存进酒馆并设为全局启用，省得去仓库里下载文件。
@@ -95,6 +97,8 @@ async function importWorldbook() {
     const res = await fetch(new URL(`../worldbook/${WORLDBOOK_NAME}.json`, import.meta.url), { cache: 'no-cache' });
     if (!res.ok) throw new Error(`读不到插件自带的世界书文件（HTTP ${res.status}）`);
     const data = await res.json();
+    // 重新导入不能把“抢话模式”冲回默认
+    applySpeakRule(data, !!getSettings().speakForMe);
 
     if (ctx.getWorldInfoNames?.().includes(WORLDBOOK_NAME)) {
         const answer = await ctx.callGenericPopup(
@@ -107,6 +111,22 @@ async function importWorldbook() {
     await ctx.updateWorldInfoList();
     await ctx.executeSlashCommandsWithOptions(`/world state=on silent=true ${WORLDBOOK_NAME}`);
     return true;
+}
+
+/**
+ * 把“抢话模式”开关落到已经导入的世界书上：两条规则二选一。
+ * @returns {Promise<'done'|'missing'|'old'>} missing：还没导入世界书；old：世界书是旧版，没有抢话那一条
+ */
+async function syncSpeakRule() {
+    const ctx = getContext();
+    if (typeof ctx.loadWorldInfo !== 'function' || typeof ctx.saveWorldInfo !== 'function') return 'missing';
+    if (!ctx.getWorldInfoNames?.().includes(WORLDBOOK_NAME)) return 'missing';
+    const data = await ctx.loadWorldInfo(WORLDBOOK_NAME);
+    if (!data || !applySpeakRule(data, !!getSettings().speakForMe)) return 'old';
+    await ctx.saveWorldInfo(WORLDBOOK_NAME, data, true);
+    // 世界书编辑器正开着这一本的话，让它跟着刷新
+    ctx.reloadWorldInfoEditor?.(WORLDBOOK_NAME, false);
+    return 'done';
 }
 
 const HTML = `
@@ -123,6 +143,8 @@ const HTML = `
         <div class="menu_button menu_button_icon" id="stphone_import_wb"><i class="fa-solid fa-book"></i><span>一键导入并启用世界书</span></div>
       </div>
       <small>教主 AI 输出手机标签的规则，导入后设为全局启用。插件更新后再点一次就是更新到新版。</small>
+      <label class="checkbox_label"><input type="checkbox" data-k="speakForMe"><span>抢话模式：主 AI 可以偶尔替我在手机里发消息</span></label>
+      <small>关着（默认）：手机里“我”的消息只有你亲手发的。开着：主 AI 可以替你回一两句顺手的话，但表白、答应、和好这类大事，还有发图、转账、红包都留给你，最后一条也总是对方的，等你接。切的是世界书里的两条规则。</small>
 
       <h4>回复用的 API</h4>
       <label>来源
@@ -346,6 +368,24 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
         select.disabled = true;
         console.warn('[互动手机] 连接预设不可用', err);
     }
+
+    root.querySelector('[data-k="speakForMe"]').addEventListener('change', async () => {
+        const on = !!settings.speakForMe;
+        try {
+            const result = await syncSpeakRule();
+            if (result === 'done') {
+                toastr?.success(on
+                    ? '抢话模式已打开：主 AI 可以偶尔替你在手机里发消息，下一次生成起生效。'
+                    : '抢话模式已关闭：手机里“我”的消息只有你亲手发的，下一次生成起生效。', '互动手机', { timeOut: 6000 });
+            } else if (result === 'old') {
+                toastr?.warning('你现在的世界书是旧版，里面没有抢话模式那一条。点一下「一键导入并启用世界书」更新它，这个开关就生效了。', '互动手机', { timeOut: 10000 });
+            } else {
+                toastr?.info('还没导入世界书。点一下「一键导入并启用世界书」，这个开关会跟着生效。', '互动手机', { timeOut: 8000 });
+            }
+        } catch (err) {
+            toastr?.error(String(err?.message ?? err), '互动手机：切换抢话模式失败', { timeOut: 10000 });
+        }
+    });
 
     const bookBtn = root.querySelector('#stphone_import_wb');
     bookBtn.addEventListener('click', async () => {
