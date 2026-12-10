@@ -60,6 +60,34 @@ export function applySkin() {
     document.documentElement.dataset.stphoneSkin = getSettings().skin || 'light';
 }
 
+const WORLDBOOK_NAME = '互动手机';
+
+/**
+ * 把插件自带的世界书存进酒馆并设为全局启用，省得去仓库里下载文件。
+ * @returns {Promise<boolean>} 用户在覆盖确认里点了取消时返回 false
+ */
+async function importWorldbook() {
+    const ctx = getContext();
+    if (typeof ctx.saveWorldInfo !== 'function' || typeof ctx.updateWorldInfoList !== 'function') {
+        throw new Error('这个版本的酒馆不支持一键导入，请手动导入 worldbook 文件夹里的 json');
+    }
+    const res = await fetch(new URL(`../worldbook/${WORLDBOOK_NAME}.json`, import.meta.url), { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`读不到插件自带的世界书文件（HTTP ${res.status}）`);
+    const data = await res.json();
+
+    if (ctx.getWorldInfoNames?.().includes(WORLDBOOK_NAME)) {
+        const answer = await ctx.callGenericPopup(
+            `已经有一本叫「${WORLDBOOK_NAME}」的世界书了。用插件自带的版本覆盖它吗？你在里面改过的内容会丢。`,
+            ctx.POPUP_TYPE.CONFIRM,
+        );
+        if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return false;
+    }
+    await ctx.saveWorldInfo(WORLDBOOK_NAME, data, true);
+    await ctx.updateWorldInfoList();
+    await ctx.executeSlashCommandsWithOptions(`/world state=on silent=true ${WORLDBOOK_NAME}`);
+    return true;
+}
+
 const HTML = `
 <div class="stphone-settings">
   <div class="inline-drawer">
@@ -69,6 +97,11 @@ const HTML = `
     </div>
     <div class="inline-drawer-content">
       <label class="checkbox_label"><input type="checkbox" data-k="enabled"><span>启用（把正文里的 &lt;phone&gt; 画成手机面板）</span></label>
+
+      <div class="flex-container">
+        <div class="menu_button menu_button_icon" id="stphone_import_wb"><i class="fa-solid fa-book"></i><span>一键导入并启用世界书</span></div>
+      </div>
+      <small>教主 AI 输出手机标签的规则，导入后设为全局启用。插件更新后再点一次就是更新到新版。</small>
 
       <h4>回复用的 API</h4>
       <label>来源
@@ -223,6 +256,21 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage }) 
         select.disabled = true;
         console.warn('[互动手机] 连接预设不可用', err);
     }
+
+    const bookBtn = root.querySelector('#stphone_import_wb');
+    bookBtn.addEventListener('click', async () => {
+        if (bookBtn.classList.contains('disabled')) return;
+        bookBtn.classList.add('disabled');
+        try {
+            if (await importWorldbook()) {
+                toastr?.success(`世界书「${WORLDBOOK_NAME}」已导入并设为全局启用。不想全局用的话，到世界书面板里取消选中、改绑到角色卡。`, '互动手机', { timeOut: 8000 });
+            }
+        } catch (err) {
+            toastr?.error(String(err?.message ?? err), '互动手机：导入世界书失败', { timeOut: 10000 });
+        } finally {
+            bookBtn.classList.remove('disabled');
+        }
+    });
 
     root.querySelector('#stphone_reset_preset').addEventListener('click', () => {
         settings.preset = DEFAULT_PRESET;
