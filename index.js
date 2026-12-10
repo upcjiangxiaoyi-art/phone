@@ -100,8 +100,8 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines } = await buildMessages(mesId, blockIndex);
-        const replyOptions = { contact: block.contact, meNames: [ME, ctx.name1], threadLines: lines };
+        const { messages, block, lines, replyAs } = await buildMessages(mesId, blockIndex);
+        const replyOptions = { contact: replyAs, meNames: [ME, ctx.name1], threadLines: lines };
 
         const raw = await generate(messages, {
             signal: controller.signal,

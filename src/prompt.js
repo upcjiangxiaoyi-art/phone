@@ -1,7 +1,7 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
 import { lookNames, splitNames } from './compose.js';
-import { ME, findPhoneBlocks, formatLine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
+import { ME, findPhoneBlocks, formatLine, isMine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
@@ -9,7 +9,7 @@ const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
 /** 卡片消息的规则：对方怎么发转账 / 红包 / 音乐 / 链接，怎么处理"我"发的转账和红包。 */
 export const CARD_RULE = `除了文字，还可以发四种卡片。每张卡片单独一行，整条消息的内容只写这一个方括号，前后不加别的字：
    [转账：金额｜备注]　[红包：祝福语｜金额]　[音乐：歌名｜歌手]　[链接：标题｜一句话说明]
-   金额只写数字。只在这个人此刻真的会这么做时才发（给钱、发红包、分享正在听的歌或刚看到的东西），不要每次都发，一次回复最多一张。
+   金额只写数字。只在这个人此刻真的会这么做时才发（给钱、发红包、分享正在听的歌、甩一个链接来调侃或吐槽对方），不要每次都发，一次回复最多一张。
    线程里"我"发来的转账或红包：这个人收下，就单独一行写 [收款]（红包写 [领取]）；不肯收转账就写 [退还]；还没看到手机或还在犹豫就先不写。写完照常回消息。后面已经带着"已收款 / 已退还 / 已领取"的是处理完的，不要再处理。
    对方自己发出去的转账和红包，收不收由"我"决定，不要替"我"写结果。`;
 
@@ -65,10 +65,18 @@ function recentStory(ctx, mesId, block, count) {
     return parts.join('\n\n');
 }
 
+/** 群聊的规则：谁来说话、@ 是什么意思。 */
+export function groupRule(contact, members) {
+    const list = members.length ? `群成员有：${members.join('、')}，还有"我"。` : '';
+    return `这是群聊「${contact}」。${list}发送者写发言成员自己的名字，不要写群名；每次只让此刻真的会开口的 1～3 个成员说话，不必人人发言，成员之间可以互相接话、抬杠。
+   消息里的 @名字 是点名：被"我"@到的成员要出来回应，"我"@所有人 时可以多几个人回；成员想点名谁，就在消息里写 @那个人的名字，点名"我"写 @{{user}}。`;
+}
+
 /**
  * @param {number} mesId 楼层号
  * @param {number} blockIndex 这一楼里第几个 <phone>
- * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[]}>}
+ * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[], replyAs: string}>}
+ *   replyAs：模型没写名字的行算谁说的（私聊是对方；群聊是最近说话的那个成员）
  */
 export async function buildMessages(mesId, blockIndex) {
     const ctx = getContext();
@@ -84,8 +92,16 @@ export async function buildMessages(mesId, blockIndex) {
     );
     const fields = ctx.getCharacterCardFields?.() ?? {};
 
+    // 群聊：标签里给了成员名单，或者线程里已经有两个以上的人说过话
+    const speakers = [...new Set(lines.filter((l) => l.type === 'msg' && !isMine(l, block, ctx.name1)).map((l) => l.sender))];
+    const members = block.members.filter((name) => name !== ME && name !== ctx.name1);
+    const group = block.members.length > 0 || speakers.length > 1;
+    const roster = [...new Set([...members, ...speakers])];
+
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
+    let ruleNo = 6;
     if (settings.imageEnabled) {
+        ruleNo = 7;
         system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
         // 配了长相的人由插件补长相，模型只要写出名字；没配的得模型自己写清外貌
         const known = lookNames(settings.imageLooks.map((entry) => ({ ...entry, name: fill(entry.name) })), settings.imageSource === 'atelier');
@@ -93,7 +109,8 @@ export async function buildMessages(mesId, blockIndex) {
             ? `\n   这些人的固定长相系统会自动补上，画面描述里不用再写：${known.join('、')}。其他人物请写清外貌。`
             : '\n   画面里有人物时，把外貌也写清楚。';
     }
-    if (settings.cardsEnabled) system[0] += `\n${settings.imageEnabled ? 7 : 6}. ${CARD_RULE}`;
+    if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
+    if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;
     if (settings.includeCard) {
         const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
             .filter(Boolean)
@@ -107,9 +124,16 @@ export async function buildMessages(mesId, blockIndex) {
 
     const thread = stripImageUrls(lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n'));
     const lastMine = [...lines].reverse().find((l) => l.type === 'msg');
-    const ask = lastMine?.sender === ME
-        ? `现在以「${contact}」的身份回复"我"刚发的消息。只输出新的消息行。`
-        : `现在以「${contact}」的身份接着发消息。只输出新的消息行。`;
+    let ask;
+    if (group) {
+        ask = lastMine?.sender === ME
+            ? `现在由群「${contact}」里此刻会说话的成员回复"我"刚发的消息。只输出新的消息行。`
+            : `现在由群「${contact}」里此刻会说话的成员接着聊。只输出新的消息行。`;
+    } else {
+        ask = lastMine?.sender === ME
+            ? `现在以「${contact}」的身份回复"我"刚发的消息。只输出新的消息行。`
+            : `现在以「${contact}」的身份接着发消息。只输出新的消息行。`;
+    }
     const user = [
         section('最近剧情', fill(recentStory(ctx, mesId, block, Number(settings.recentFloors) || 0))),
         section(`手机线程 app="${block.app}" 对方="${contact}"`, thread).replace(/<\/手机线程[^>]*>$/, '</手机线程>'),
@@ -119,6 +143,8 @@ export async function buildMessages(mesId, blockIndex) {
     return {
         block,
         lines,
+        // 群名不是人：没写名字的行算最近说话的那个成员
+        replyAs: group ? (speakers.at(-1) ?? roster[0] ?? contact) : contact,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },
             { role: 'user', content: user.filter(Boolean).join('\n\n') },

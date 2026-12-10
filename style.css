@@ -582,6 +582,51 @@ img.stphone-zoom {
     color: var(--stphone-text);
 }
 
+/* 群聊：@某人 高亮；能回复的面板里点别人的名字就是 @他 */
+.stphone {
+    --stphone-at: #576b95;
+}
+
+:root[data-stphone-skin="dark"] .stphone {
+    --stphone-at: #8fa6d6;
+}
+
+.stphone-at {
+    color: var(--stphone-at);
+}
+
+.stphone-row--me .stphone-at {
+    color: inherit;
+    font-weight: bold;
+}
+
+.stphone-at--me {
+    font-weight: bold;
+}
+
+.stphone--group[data-can-reply]:not(.stphone--frozen) .stphone-name {
+    cursor: pointer;
+}
+
+.stphone-tray-ats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35em;
+    margin-top: 0.45em;
+}
+
+.stphone .stphone-tray-at {
+    margin: 0;
+    padding: 0.2em 0.6em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 999px;
+    background: var(--stphone-input-bg);
+    color: var(--stphone-at);
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+}
+
 .stphone-hint {
     padding: 0 0.8em 0.45em;
     background: var(--stphone-head-bg);

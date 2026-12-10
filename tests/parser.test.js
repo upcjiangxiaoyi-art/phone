@@ -279,3 +279,40 @@ test('模型回复：卡片照常算消息，[收款] 这类指令不算消息�
     assert.equal(lines[1].card.state, '');
     assert.equal(lines[2].card.kind, 'music');
 });
+
+// ---------- 群聊：成员名单和 @ ----------
+test('群聊：members 属性拆成成员名单，去重、去掉 @ 和空的', () => {
+    const [block] = findPhoneBlocks('<phone app="微信" owner="user" contact="一家人" members="老妈、 老爸,@表姐，老妈；">\n老妈：吃饭\n</phone>');
+    assert.deepEqual(block.members, ['老妈', '老爸', '表姐']);
+    assert.deepEqual(findPhoneBlocks('<phone app="微信" contact="A">\nA：在\n</phone>')[0].members, []);
+    assert.deepEqual(cards.splitMembers('Tom Lee/Anna'), ['Tom Lee', 'Anna']);
+});
+
+test('@：已知的名字整段认（可以带空格），@我 和 @所有人 算点到我', () => {
+    const names = ['老妈', '老爸', 'Tom Lee'];
+    const me = ['我', '小雨'];
+    assert.deepEqual(cards.splitMentions('@老妈 今晚不回', names, me), [{ text: '@老妈', at: true, me: false }, { text: ' 今晚不回' }]);
+    assert.deepEqual(cards.splitMentions('问问@Tom Lee吧', names, me), [{ text: '问问' }, { text: '@Tom Lee', at: true, me: false }, { text: '吧' }]);
+    assert.deepEqual(cards.splitMentions('@小雨 你看看@老爸说的', names, me), [
+        { text: '@小雨', at: true, me: true }, { text: ' 你看看' }, { text: '@老爸', at: true, me: false }, { text: '说的' },
+    ]);
+    assert.deepEqual(cards.splitMentions('@所有人 开会', names, me), [{ text: '@所有人', at: true, me: true }, { text: ' 开会' }]);
+    assert.deepEqual(cards.splitMentions('@我', names, me), [{ text: '@我', at: true, me: true }]);
+});
+
+test('@：不认识的名字到空白或标点为止；邮箱、单独一个 @、没有 @ 的不动', () => {
+    assert.deepEqual(cards.splitMentions('@新来的，你好', [], []), [{ text: '@新来的', at: true, me: false }, { text: '，你好' }]);
+    assert.deepEqual(cards.splitMentions('发到 a.b@qq.com 就行', ['qq'], []), [{ text: '发到 a.b@qq.com 就行' }]);
+    assert.deepEqual(cards.splitMentions('价格 @ 5 块', [], []), [{ text: '价格 @ 5 块' }]);
+    assert.deepEqual(cards.splitMentions('普通消息', ['老妈'], ['我']), [{ text: '普通消息' }]);
+    assert.deepEqual(cards.splitMentions('@a.b(c)', ['a.b(c)'], []), [{ text: '@a.b(c)', at: true, me: false }], '名字里的符号不会被当成正则');
+    assert.equal(cards.splitMentions('@老妈@老爸', ['老妈', '老爸'], []).filter((p) => p.at).length, 2);
+});
+
+test('群聊回复：没写名字的行算上一个说话的人，开头就没名字的算 contact', () => {
+    const { lines } = parseReply('一起去\n老妈：@小雨 又不回？\n那我不做你的饭了\n表姐：哈哈哈\n[链接：不回家吃饭的一百个理由｜沙雕日报]', { contact: '老爸', meNames: ['我', '小雨'] });
+    assert.deepEqual(lines.map((l) => [l.sender, l.text]), [
+        ['老爸', '一起去'], ['老妈', '@小雨 又不回？'], ['老妈', '那我不做你的饭了'], ['表姐', '哈哈哈'], ['表姐', '[链接：不回家吃饭的一百个理由｜沙雕日报]'],
+    ]);
+    assert.equal(lines[4].card.kind, 'link');
+});

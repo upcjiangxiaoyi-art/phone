@@ -1,6 +1,6 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
-import { DEFAULT_GREETING, findPhoneBlocks, formatCard, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks } from './parser.js';
+import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
 import { getContext, getSettings } from './settings.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
@@ -154,7 +154,36 @@ function cardBubble(line, { mine, app, index, actionable }) {
     return box;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false }) {
+/** 这个面板里除了 user 以外的人：成员名单在前，再加上说过话但不在名单里的。 */
+export function roster(block, lines, userName) {
+    const names = new Set(block.members.filter((name) => name !== ME && name !== userName));
+    for (const line of lines) {
+        if (line.type === 'msg' && !isMine(line, block, userName)) names.add(line.sender);
+    }
+    return [...names];
+}
+
+/** 是不是群聊：标签里给了成员名单，或者已经有两个以上的人说过话。 */
+export function isGroup(block, lines, userName) {
+    return block.members.length > 0 || roster(block, lines, userName).length > 1;
+}
+
+/** 普通文字气泡；消息里的 @某人 单独包一层，点到 user 的再加一个类。 */
+function textBubble(text, names, userName) {
+    const bubble = el('div', 'stphone-bubble');
+    const parts = splitMentions(text, names, [ME, userName].filter(Boolean));
+    if (parts.length === 1 && !parts[0].at) {
+        bubble.textContent = text;
+        return bubble;
+    }
+    for (const part of parts) {
+        if (!part.at) bubble.append(part.text);
+        else bubble.append(el('span', `stphone-at${part.me ? ' stphone-at--me' : ''}`, part.text));
+    }
+    return bubble;
+}
+
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [] }) {
     const frag = document.createDocumentFragment();
     let shown = lastShown;
     for (const [index, line] of lines.entries()) {
@@ -175,7 +204,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         let bubble;
         if (line.image) bubble = imageBubble(line, images ?? {});
         else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index, actionable });
-        else bubble = el('div', 'stphone-bubble', line.text);
+        else bubble = textBubble(line.text, names, userName);
         if (line.time && !line.image) bubble.title = line.time;
         wrap.append(bubble);
         row.append(wrap);
@@ -198,7 +227,10 @@ function paintPanel(root, mesId, message, block) {
     const st = blockState(message, block.index);
     const lines = parseLines(block.body);
     const others = new Set(lines.concat(st.preview).filter((l) => l.type === 'msg' && !isMine(l, block, ctx.name1)).map((l) => l.sender));
-    const showNames = others.size > 1 || (others.size === 1 && block.contact && !others.has(block.contact));
+    const group = isGroup(block, lines.concat(st.preview), ctx.name1);
+    const showNames = group || (others.size === 1 && block.contact && !others.has(block.contact));
+    const names = roster(block, lines.concat(st.preview), ctx.name1);
+    root.classList.toggle('stphone--group', group);
 
     const body = root.querySelector('.stphone-body');
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
@@ -207,11 +239,11 @@ function paintPanel(root, mesId, message, block) {
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
     const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable });
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
-        const preview = buildRows(st.preview, block, ctx.name1, { showNames, lastShown: main.lastShown });
+        const preview = buildRows(st.preview, block, ctx.name1, { showNames, lastShown: main.lastShown, names });
         children.push(preview.frag);
         if (!st.preview.some((l) => l.open)) children.push(typingRow());
     }
@@ -226,7 +258,9 @@ function paintPanel(root, mesId, message, block) {
     body.replaceChildren(...children);
 
     root.classList.toggle('stphone--busy', !!st.pending);
-    root.querySelector('.stphone-title').textContent = st.pending ? '对方正在输入…' : (block.contact || block.app);
+    // 群聊标题后面带人数（名单里没写 user 的话把 user 也算上）
+    const headcount = block.members.length ? `（${block.members.length + (block.members.some((n) => n === ME || n === ctx.name1) ? 0 : 1)}）` : '';
+    root.querySelector('.stphone-title').textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${block.contact || block.app}${headcount}`;
     const sendBtn = root.querySelector('.stphone-send');
     if (sendBtn) {
         sendBtn.textContent = st.pending ? '停止' : '发送';
@@ -303,9 +337,11 @@ const COMPOSE = [
 
 /**
  * @param {(text: string) => boolean} send 把一条卡片消息发出去；这会儿发不了返回 false
+ * @param {() => string[]} members 群聊里能 @ 的人；不是群聊返回空数组
+ * @param {(name: string) => void} mention 往输入框里放一个 @名字
  * @returns {{tray: HTMLElement, toggle: () => void}}
  */
-function buildTray(send) {
+function buildTray(send, members, mention) {
     const tray = el('div', 'stphone-tray');
     tray.hidden = true;
     const menu = () => {
@@ -318,6 +354,19 @@ function buildTray(send) {
             row.append(chip);
         }
         tray.replaceChildren(row);
+        const people = members();
+        if (!people.length) return;
+        const ats = el('div', 'stphone-tray-ats');
+        for (const name of ['所有人', ...people]) {
+            const chip = el('button', 'stphone-tray-at', `@${name}`);
+            chip.type = 'button';
+            chip.addEventListener('click', () => {
+                close();
+                mention(name);
+            });
+            ats.append(chip);
+        }
+        tray.append(ats);
     };
     const form = (item) => {
         const box = el('div', 'stphone-tray-form');
@@ -394,6 +443,7 @@ function buildPanel(mesId, message, block) {
     const canReply = isUserOwner(block.owner, ctx.name1);
     const live = canReply && isLatestFloor(mesId);
 
+    let mention = null;
     const root = el('div', 'stphone');
     root.dataset.app = block.app;
     root.dataset.block = String(block.index);
@@ -418,11 +468,30 @@ function buildPanel(mesId, message, block) {
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
         const send = el('button', 'stphone-send', '发送');
         send.type = 'button';
+        // 往输入框光标处放一个 @名字
+        mention = (name) => {
+            const at = `@${name} `;
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? start;
+            const before = input.value.slice(0, start);
+            const gap = before && !/\s$/.test(before) ? ' ' : '';
+            input.value = `${before}${gap}${at}${input.value.slice(end)}`;
+            st.draft = input.value;
+            autosize(input);
+            input.focus();
+            const caret = before.length + gap.length + at.length;
+            input.setSelectionRange(caret, caret);
+        };
+        const people = () => {
+            const now = findPhoneBlocks(message.mes)[block.index] ?? block;
+            const lines = parseLines(now.body);
+            return isGroup(now, lines, ctx.name1) ? roster(now, lines, ctx.name1) : [];
+        };
         const { tray, toggle } = buildTray((text) => {
             if (blockState(message, block.index).pending) return false;
             handlers.onSend(message, block.index, text);
             return true;
-        });
+        }, people, (name) => mention(name));
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
         plus.title = '转账、红包、音乐、链接';
@@ -464,6 +533,9 @@ function buildPanel(mesId, message, block) {
         if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
         const img = e.target.closest('.stphone-photo img');
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
+        // 群聊里点别人的名字 = @他
+        const who = e.target.closest('.stphone-name');
+        if (who && mention && root.classList.contains('stphone--group') && !root.classList.contains('stphone--frozen')) mention(who.textContent);
         const act = e.target.closest('[data-card-act]');
         if (act) handlers.onCard(message, block.index, Number(act.dataset.cardLine), act.dataset.cardAct);
     });

@@ -34,6 +34,45 @@ export function parseAttrs(str) {
     return attrs;
 }
 
+export function splitMembers(text) {
+    const seen = new Set();
+    return String(text ?? '')
+        .split(/[、,，;；/|]/)
+        .map((name) => name.trim().replace(/^@/, ''))
+        .filter((name) => name && !seen.has(name) && seen.add(name));
+}
+
+const AT_ALL = ['所有人', '全体成员', '全体', 'all', 'All'];
+
+/**
+ * 把一条消息按 @某人 切开，给界面高亮用。
+ * 先认已知的名字（成员、说过话的人、user，名字里可以有空格），认不出的按"@ 后面到空白或标点为止"算。
+ * @param {string} text
+ * @param {string[]} names 已知的名字
+ * @param {string[]} meNames 哪些名字是 user 自己（@所有人 也算 @ 到我）
+ * @returns {{text: string, at?: boolean, me?: boolean}[]}
+ */
+export function splitMentions(text, names = [], meNames = []) {
+    const src = String(text ?? '');
+    if (!src.includes('@')) return [{ text: src }];
+    const known = [...new Set([...names, ...meNames, ...AT_ALL].map((n) => String(n ?? '').trim()).filter(Boolean))]
+        .sort((a, b) => b.length - a.length)
+        .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const re = new RegExp(`@(${known.join('|')}|[^\\s@,，。.!！?？:：;；、()（）\\[\\]【】]{1,16})`, 'g');
+    const me = new Set([...meNames, ...AT_ALL]);
+    const out = [];
+    let last = 0;
+    for (const m of src.matchAll(re)) {
+        // "邮箱@域名" 这种前面紧挨着字母数字的不算
+        if (m.index > 0 && /[A-Za-z0-9._-]/.test(src[m.index - 1])) continue;
+        if (m.index > last) out.push({ text: src.slice(last, m.index) });
+        out.push({ text: m[0], at: true, me: me.has(m[1]) });
+        last = m.index + m[0].length;
+    }
+    if (last < src.length) out.push({ text: src.slice(last) });
+    return out;
+}
+
 /**
  * 找出正文里所有闭合的 <phone> 块。没闭合的（比如还在流式输出）不算。
  */
@@ -52,6 +91,8 @@ export function findPhoneBlocks(text) {
             app: attrs.app || '手机',
             owner: attrs.owner || '',
             contact: attrs.contact || '',
+            // 群聊的成员名单：members="甲、乙、丙"。有名单就算群聊
+            members: splitMembers(attrs.members || attrs.member || attrs.group),
             attrs,
         });
     }
@@ -340,6 +381,8 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     const actions = [];
     let dropped = 0;
     let clock = base;
+    // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
+    let speaker = contact || '对方';
     rows.forEach((row, i) => {
         const parsed = parseLine(row);
         if (!parsed) return;
@@ -349,11 +392,12 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
                 dropped++;
                 return;
             }
+            speaker = parsed.sender;
             line = { type: 'msg', time: parsed.time, sender: parsed.sender, text: sanitizeText(parsed.text) };
         } else {
             // 流式途中还没写到冒号的半行，比如 "[22:59] 斯长"，先不显示
             if (partial && tailOpen && i === rows.length - 1 && /^[[【]/.test(parsed.text)) return;
-            line = { type: 'msg', time: '', sender: contact || '对方', text: sanitizeText(parsed.text) };
+            line = { type: 'msg', time: '', sender: speaker, text: sanitizeText(parsed.text) };
         }
         if (!line.text) return;
         const action = parseAction(line.text);
