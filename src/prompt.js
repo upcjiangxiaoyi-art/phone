@@ -1,5 +1,6 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
+import { lookNames, splitNames } from './compose.js';
 import { ME, findPhoneBlocks, formatLine, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
@@ -77,7 +78,14 @@ export async function buildMessages(mesId, blockIndex) {
     const fields = ctx.getCharacterCardFields?.() ?? {};
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
-    if (settings.imageEnabled) system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
+    if (settings.imageEnabled) {
+        system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
+        // 配了长相的人由插件补长相，模型只要写出名字；没配的得模型自己写清外貌
+        const known = lookNames(settings.imageLooks.map((entry) => ({ ...entry, name: fill(entry.name) })));
+        system[0] += known.length
+            ? `\n   这些人的固定长相系统会自动补上，画面描述里不用再写：${known.join('、')}。其他人物请写清外貌。`
+            : '\n   画面里有人物时，把外貌也写清楚。';
+    }
     if (settings.includeCard) {
         const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
             .filter(Boolean)
@@ -108,4 +116,31 @@ export async function buildMessages(mesId, blockIndex) {
             { role: 'user', content: user.filter(Boolean).join('\n\n') },
         ],
     };
+}
+
+/**
+ * 让模型从角色卡 / user 设定 / 世界书里整理出某个人的固定长相，给生图用。
+ * @param {string} name 人物名字（可以带别名，用 / 隔开）
+ */
+export async function buildLookMessages(name) {
+    const ctx = getContext();
+    const who = splitNames(ctx.substituteParams(String(name ?? '')));
+    if (!who.length) throw new Error('先填上名字');
+    const fields = ctx.getCharacterCardFields?.() ?? {};
+    const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
+        .filter(Boolean)
+        .join('\n\n');
+    const source = [
+        section('角色卡', card && `${ctx.name2 ? `角色名：${ctx.name2}\n` : ''}${card}`),
+        section('user设定', fields.persona && `名字：${ctx.name1}\n${fields.persona}`),
+        section('世界书', await collectWorldInfo(ctx, ctx.chat.length - 1, fields)),
+    ].filter(Boolean).join('\n\n');
+    if (!source) throw new Error('当前没有打开角色卡，没有设定可以读');
+    const system = `你是资料整理助手。从给出的设定里找出「${who.join(' / ')}」固定不变的外貌，写成一段给 AI 画图用的描述：性别、大致年龄、发型发色、瞳色、脸部特征、肤色、体型、标志性特征（痣、疤、纹身、眼镜等）。
+只写设定里有依据的内容，不要编；不写性格、身份、剧情，不写当下的衣着、表情和动作，不写画风。
+只输出一段话，不超过 120 字，不分行，不加任何解释。设定里完全没有这个人的外貌信息就只回答：无`;
+    return [
+        { role: 'system', content: system },
+        { role: 'user', content: `${ctx.substituteParams(source)}\n\n请写出「${who[0]}」的固定外貌。` },
+    ];
 }

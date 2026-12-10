@@ -1,6 +1,7 @@
 // 对方发图片时用的生图请求。两种来源：酒馆自带的「图像生成」扩展 / 自定义 OpenAI 兼容生图接口。
 // 不管哪种，最后图片都存在酒馆本地（/user/images/...），正文里只记本地地址。
 
+import { composeImagePrompt } from './compose.js';
 import { getContext, getSettings } from './settings.js';
 
 function endpoint(url, path) {
@@ -48,6 +49,7 @@ async function callImagesApi(settings, prompt, extra, signal) {
     if (settings.imageKey) headers.Authorization = `Bearer ${settings.imageKey}`;
     const body = { model: settings.imageModel, prompt, n: 1, ...extra };
     if (settings.imageSize) body.size = settings.imageSize;
+    if (settings.imageQuality) body.quality = settings.imageQuality;
     const res = await fetch(endpoint(settings.imageUrl, '/images/generations'), {
         method: 'POST',
         headers,
@@ -111,13 +113,30 @@ async function viaTavern(prompt) {
 }
 
 /**
+ * 画面描述 -> 真正发给生图接口的提示词（带上画风和画面里人物的长相）。
  * @param {string} desc 模型写的画面描述
- * @param {{signal?: AbortSignal}} [opts]
- * @returns {Promise<string>} 存在酒馆本地的图片地址
+ * @param {string} [sender] 发这张图的人
  */
-export async function generateImage(desc, { signal } = {}) {
+export function buildImagePrompt(desc, sender = '') {
     const settings = getSettings();
-    const template = String(settings.imageTemplate ?? '').includes('{{prompt}}') ? settings.imageTemplate : '{{prompt}}';
-    const prompt = template.replaceAll('{{prompt}}', desc).trim();
-    return settings.imageSource === 'custom' ? await viaCustom(settings, prompt, signal) : await viaTavern(prompt);
+    const ctx = getContext();
+    const fill = (text) => ctx.substituteParams(String(text ?? ''));
+    return composeImagePrompt(desc, {
+        sender,
+        style: fill(settings.imageStyle),
+        looks: settings.imageLooks.map((entry) => ({ name: fill(entry.name), look: fill(entry.look) })),
+    });
+}
+
+/**
+ * @param {string} desc 模型写的画面描述
+ * @param {{sender?: string, signal?: AbortSignal}} [opts]
+ * @returns {Promise<{url: string, prompt: string}>} 存在酒馆本地的图片地址，和实际用的提示词
+ */
+export async function generateImage(desc, { sender = '', signal } = {}) {
+    const settings = getSettings();
+    const prompt = buildImagePrompt(desc, sender);
+    console.debug('[互动手机] 生图提示词：', prompt);
+    const url = settings.imageSource === 'custom' ? await viaCustom(settings, prompt, signal) : await viaTavern(prompt);
+    return { url, prompt };
 }

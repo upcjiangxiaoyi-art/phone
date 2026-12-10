@@ -4,7 +4,7 @@
 import { fetchCustomModels, generate } from './src/api.js';
 import { generateImage } from './src/images.js';
 import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setImageUrl } from './src/parser.js';
-import { buildMessages } from './src/prompt.js';
+import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
 
@@ -33,7 +33,9 @@ async function requestImage(message, blockIndex, desc) {
     st.images.set(desc, { pending: true, error: '' });
     refreshPanel(message, blockIndex);
     try {
-        const url = await generateImage(desc);
+        // 是谁发的这张图：自拍时要带上这个人的长相
+        const owner = parseLines(findPhoneBlocks(message.mes)[blockIndex]?.body ?? '').find((l) => l.image?.desc === desc);
+        const { url } = await generateImage(desc, { sender: owner?.sender ?? '' });
         if (getContext().chat.indexOf(message) < 0) return;
         const next = setImageUrl(message.mes, blockIndex, desc, url);
         if (next === null) throw new Error('正文被改过，找不到这条图片消息了');
@@ -48,14 +50,22 @@ async function requestImage(message, blockIndex, desc) {
     }
 }
 
-async function zoomImage(src, desc) {
+async function zoomImage(src, desc, caption = '') {
     const ctx = getContext();
+    const box = document.createElement('div');
     const img = document.createElement('img');
     img.src = src;
     img.alt = desc;
     img.title = desc;
     img.className = 'stphone-zoom';
-    await ctx.callGenericPopup(img, ctx.POPUP_TYPE.DISPLAY, '', { wide: true, large: true });
+    box.append(img);
+    if (caption) {
+        const note = document.createElement('pre');
+        note.className = 'stphone-zoom-caption';
+        note.textContent = caption;
+        box.append(note);
+    }
+    await ctx.callGenericPopup(box, ctx.POPUP_TYPE.DISPLAY, '', { wide: true, large: true, allowVerticalScrolling: true });
 }
 
 /**
@@ -234,7 +244,19 @@ async function init() {
         },
         onTest: () => generate([{ role: 'user', content: '这是一次连接测试，请只回复两个字：收到' }]),
         onFetchModels: fetchCustomModels,
-        onTestImage: async () => zoomImage(await generateImage('一只橘猫趴在窗台上晒太阳，窗外是傍晚的街道'), '测试图片'),
+        onExtractLook: async (name) => {
+            const raw = await generate(await buildLookMessages(name), { maxTokens: 400 });
+            const look = String(raw ?? '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/\s+/g, ' ').trim();
+            return /^无[。.]?$/.test(look) ? '' : look;
+        },
+        onTestImage: async () => {
+            // 有配长相的话拿第一个人试自拍，顺便能看出长相带没带上
+            const who = getSettings().imageLooks.find((entry) => entry.name?.trim() && entry.look?.trim());
+            const name = who ? getContext().substituteParams(who.name).split(/[\/、,，|]/)[0].trim() : '';
+            const desc = name ? `${name}的自拍，坐在窗边，侧头看向镜头` : '一只兔子蹲在窗台上，窗外是傍晚的街道';
+            const { url, prompt } = await generateImage(desc, { sender: name });
+            await zoomImage(url, '测试图片', `实际发给生图接口的提示词：\n${prompt}`);
+        },
     });
     bindEvents();
     renderAll();

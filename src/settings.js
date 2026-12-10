@@ -11,7 +11,10 @@ export const DEFAULT_PRESET = `你在一段互动小说里负责扮演手机聊�
 4. 输出格式：每条消息单独一行，写成 [HH:MM] 名字：内容 。时间接着线程最后一条往后顺延；线程里没有时间就不写时间。
 5. 除了消息行，不要输出任何别的文字、标签或解释。`;
 
-export const DEFAULT_IMAGE_RULE = `6. 对方会发图片的时候（自拍、随手拍、截图、表情包等），那条消息单独一行写成 [HH:MM] 名字：[图片：画面描述] 。画面描述只写镜头里看得到的东西：人物外貌和衣着、动作、场景、光线，不写心理和剧情，后面不要加链接。不要每次都发图，只在这个人此刻真的会发图时才发，一次最多一张。`;
+/** 0.2.x 的默认发图规则；设置里还是这一版的自动换成新版。 */
+const OLD_IMAGE_RULES = [`6. 对方会发图片的时候（自拍、随手拍、截图、表情包等），那条消息单独一行写成 [HH:MM] 名字：[图片：画面描述] 。画面描述只写镜头里看得到的东西：人物外貌和衣着、动作、场景、光线，不写心理和剧情，后面不要加链接。不要每次都发图，只在这个人此刻真的会发图时才发，一次最多一张。`];
+
+export const DEFAULT_IMAGE_RULE = `6. 对方会发图片的时候（自拍、随手拍、截图、表情包等），那条消息单独一行写成 [HH:MM] 名字：[图片：画面描述] 。画面描述只写镜头里看得到的东西：主体、动作、衣着、表情、场景、光线，不写心理和剧情，不写画风，后面不要加链接。画面里出现的人物直接写名字，自拍就写成“某某的自拍，……”。不要每次都发图，只在这个人此刻真的会发图时才发，一次最多一张。`;
 
 export const defaults = Object.freeze({
     enabled: true,
@@ -34,7 +37,9 @@ export const defaults = Object.freeze({
     imageKey: '',
     imageModel: '',
     imageSize: '',
-    imageTemplate: '{{prompt}}',
+    imageQuality: '',
+    imageStyle: '',
+    imageLooks: [], // [{ name: '斯长留/长留', look: '长相描述' }]
     imageRule: DEFAULT_IMAGE_RULE,
 });
 
@@ -47,8 +52,16 @@ export function getSettings() {
     if (!store[SETTINGS_KEY] || typeof store[SETTINGS_KEY] !== 'object') store[SETTINGS_KEY] = {};
     const s = store[SETTINGS_KEY];
     for (const [k, v] of Object.entries(defaults)) {
-        if (s[k] === undefined) s[k] = v;
+        if (s[k] === undefined) s[k] = Array.isArray(v) ? [] : v;
     }
+    // 0.2.x 的「生图提示词模板」并进画风：模板里除了 {{prompt}} 以外的固定词就是画风
+    if (typeof s.imageTemplate === 'string') {
+        const fixed = s.imageTemplate.replaceAll('{{prompt}}', ' ').replace(/^[\s,，、;；]+|[\s,，、;；]+$/g, '');
+        if (fixed && !s.imageStyle) s.imageStyle = fixed;
+        delete s.imageTemplate;
+    }
+    if (OLD_IMAGE_RULES.includes(s.imageRule)) s.imageRule = DEFAULT_IMAGE_RULE;
+    if (!Array.isArray(s.imageLooks)) s.imageLooks = [];
     return s;
 }
 
@@ -166,12 +179,21 @@ const HTML = `
           <div class="flex-container">
             <label class="flex1">模型<input class="text_pole" type="text" data-k="imageModel" placeholder="模型名"></label>
             <label class="flex1">尺寸（可空）<input class="text_pole" type="text" data-k="imageSize" placeholder="1024x1024"></label>
+            <label class="flex1">画质（可空）<input class="text_pole" type="text" data-k="imageQuality" placeholder="high"></label>
           </div>
           <small>请求发到 地址/images/generations，浏览器直连，密钥明文存在酒馆的 settings.json 里。</small>
         </div>
-        <label>生图提示词模板（{{prompt}} 是模型写的画面描述）
-          <input class="text_pole" type="text" data-k="imageTemplate" placeholder="{{prompt}}">
+        <label>画风（每张图都会接在画面描述后面）
+          <textarea class="text_pole textarea_compact" rows="3" data-k="imageStyle" placeholder="比如：2.5D 极致唯美画风，非写实，柔和光影，细腻上色"></textarea>
         </label>
+        <div class="stphone-looks">
+          <b>人物长相</b>
+          <small>画面描述里提到这个人的名字，或者是这个人发的自拍，就自动把长相带给生图接口。名字可以写多个，用 / 隔开。长相只写固定的外貌（脸、发型、体型），衣着表情让模型每次自己写。懒得写可以点魔法棒，让 AI 从当前角色卡里整理。</small>
+          <div class="stphone-looks-list"></div>
+          <div class="flex-container">
+            <div class="menu_button menu_button_icon" id="stphone_add_look"><i class="fa-solid fa-user-plus"></i><span>添加人物</span></div>
+          </div>
+        </div>
         <label>给回短信模型的发图规则（接在插件预设后面）
           <textarea class="text_pole textarea_compact" rows="4" data-k="imageRule"></textarea>
         </label>
@@ -213,8 +235,9 @@ function writeInput(el, value) {
  * @param {() => Promise<string>} hooks.onTest 测试连接，返回模型的回话
  * @param {() => Promise<string[]>} hooks.onFetchModels 拉自定义接口的模型列表
  * @param {() => Promise<void>} hooks.onTestImage 测试生图，成功后自己把图弹出来
+ * @param {(name: string) => Promise<string>} hooks.onExtractLook 让模型从设定里整理出这个人的长相，没有就返回空串
  */
-export function mountSettings({ onChange, onTest, onFetchModels, onTestImage }) {
+export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -276,6 +299,70 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage }) 
         settings.preset = DEFAULT_PRESET;
         writeInput(root.querySelector('[data-k="preset"]'), DEFAULT_PRESET);
         saveSettings();
+    });
+
+    const looksList = root.querySelector('.stphone-looks-list');
+    const renderLooks = () => {
+        looksList.replaceChildren(...settings.imageLooks.map((entry, i) => {
+            const row = document.createElement('div');
+            row.className = 'stphone-look';
+            const name = Object.assign(document.createElement('input'), { className: 'text_pole', type: 'text', placeholder: '名字，如 斯长留/长留', value: entry.name ?? '' });
+            const look = Object.assign(document.createElement('textarea'), { className: 'text_pole textarea_compact', rows: 2, placeholder: '长相，如：三十岁男性，黑色短发，单眼皮，左眉有一道浅疤', value: entry.look ?? '' });
+            const wand = Object.assign(document.createElement('div'), { className: 'menu_button fa-solid fa-wand-magic-sparkles', title: '让 AI 从当前角色卡的设定里整理出这个人的长相' });
+            const del = Object.assign(document.createElement('div'), { className: 'menu_button fa-solid fa-trash', title: '删除这个人物' });
+            wand.addEventListener('click', async () => {
+                if (wand.classList.contains('disabled')) return;
+                if (!name.value.trim()) {
+                    toastr?.warning('先填上名字', '互动手机');
+                    return;
+                }
+                wand.classList.add('disabled');
+                toastr?.info('正在从设定里整理长相…', '互动手机');
+                try {
+                    const found = await onExtractLook(name.value);
+                    if (!found) {
+                        toastr?.warning('设定里没找到这个人的外貌描写，手动写一下吧', '互动手机');
+                    } else if (settings.imageLooks.includes(entry)) {
+                        entry.look = found;
+                        look.value = found;
+                        saveSettings();
+                        toastr?.success('整理好了，可以再自己改改', '互动手机');
+                    }
+                } catch (err) {
+                    toastr?.error(String(err?.message ?? err), '互动手机：整理长相失败', { timeOut: 10000 });
+                } finally {
+                    wand.classList.remove('disabled');
+                }
+            });
+            name.addEventListener('input', () => {
+                entry.name = name.value;
+                saveSettings();
+            });
+            look.addEventListener('input', () => {
+                entry.look = look.value;
+                saveSettings();
+            });
+            del.addEventListener('click', () => {
+                settings.imageLooks.splice(i, 1);
+                saveSettings();
+                renderLooks();
+            });
+            const head = document.createElement('div');
+            head.className = 'flex-container';
+            name.classList.add('flex1');
+            head.append(name, wand, del);
+            row.append(head, look);
+            return row;
+        }));
+    };
+    renderLooks();
+    root.querySelector('#stphone_add_look').addEventListener('click', () => {
+        // 第一个人物默认填当前角色卡的名字，省得手打
+        const guess = settings.imageLooks.length ? '' : (getContext().name2 ?? '');
+        settings.imageLooks.push({ name: guess, look: '' });
+        saveSettings();
+        renderLooks();
+        looksList.lastElementChild?.querySelector(guess ? 'textarea' : 'input')?.focus();
     });
 
     root.querySelector('#stphone_reset_image_rule').addEventListener('click', () => {

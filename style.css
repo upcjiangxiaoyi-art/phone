@@ -226,6 +226,27 @@ img.stphone-zoom {
     object-fit: contain;
 }
 
+.stphone-zoom-caption {
+    margin: 0.6em 0 0;
+    font: inherit;
+    font-size: 0.85em;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    opacity: 0.8;
+}
+
+.stphone-looks {
+    margin: 0.5em 0;
+}
+
+.stphone-look {
+    margin: 0.4em 0;
+    padding: 0.4em;
+    border: 1px solid var(--SmartThemeBorderColor, #8884);
+    border-radius: 8px;
+}
+
 .stphone-row--open .stphone-bubble::after {
     content: "▍";
     opacity: 0.5;
