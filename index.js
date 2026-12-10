@@ -1,0 +1,202 @@
+// 互动手机：把主 AI 正文里的 <phone> 标签画成可回复的手机面板。
+// 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
+
+import { fetchCustomModels, generate } from './src/api.js';
+import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply } from './src/parser.js';
+import { buildMessages } from './src/prompt.js';
+import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
+
+const LOG = '[互动手机]';
+const controllers = new Set();
+
+function notify(kind, text) {
+    globalThis.toastr?.[kind]?.(text, '互动手机');
+}
+
+/** 写回楼层正文。当前 swipe 也同步，不然滑走再滑回来就丢了。 */
+function commit(message, text) {
+    message.mes = text;
+    if (Array.isArray(message.swipes) && typeof message.swipes[message.swipe_id] === 'string') {
+        message.swipes[message.swipe_id] = text;
+    }
+}
+
+/**
+ * @param {object} message 楼层消息对象
+ * @param {number} blockIndex 这一楼里第几个 <phone>
+ * @param {Promise<void>} [earlierSave] 还在进行中的存档，写回复前先等它
+ */
+async function requestReply(message, blockIndex, earlierSave) {
+    const st = blockState(message, blockIndex);
+    if (st.pending) return;
+    const controller = new AbortController();
+    controllers.add(controller);
+    st.pending = controller;
+    st.preview = [];
+    st.error = '';
+    refreshPanel(message, blockIndex);
+
+    let frame = 0;
+    let written = false;
+    const release = () => {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        controllers.delete(controller);
+        if (st.pending !== controller) return;
+        st.pending = null;
+        st.preview = [];
+        refreshPanel(message, blockIndex);
+    };
+
+    try {
+        const ctx = getContext();
+        const mesId = ctx.chat.indexOf(message);
+        if (mesId < 0) return;
+        const { messages, block, lines } = await buildMessages(mesId, blockIndex);
+        const replyOptions = { contact: block.contact, meNames: [ME, ctx.name1], threadLines: lines };
+
+        const raw = await generate(messages, {
+            signal: controller.signal,
+            onText: (full) => {
+                st.preview = parseReply(full, { ...replyOptions, partial: true }).lines;
+                frame ||= requestAnimationFrame(() => {
+                    frame = 0;
+                    if (st.pending === controller) refreshPanel(message, blockIndex);
+                });
+            },
+        });
+        if (controller.signal.aborted) return;
+
+        const { lines: reply, dropped } = parseReply(raw, replyOptions);
+        if (!reply.length) {
+            throw new Error(dropped ? '模型只替"我"写了消息，已丢弃' : '模型没有返回可用的消息');
+        }
+        // 等回复期间聊天可能被切走、正文可能被改过
+        if (getContext().chat.indexOf(message) < 0) return;
+        const target = locateBlock(message.mes, blockIndex, block);
+        if (!target) throw new Error('正文被改过，找不到这段对话了');
+        commit(message, appendLines(message.mes, target.index, reply.map(formatLine)));
+        written = true;
+    } catch (err) {
+        if (err?.name !== 'AbortError') {
+            st.error = String(err?.message ?? err);
+            console.error(LOG, '回复失败', err);
+        }
+    } finally {
+        // 回复一写进正文就放开输入框，存档在后面慢慢做
+        release();
+    }
+
+    if (written) {
+        await earlierSave;
+        if (getContext().chat.indexOf(message) >= 0) await getContext().saveChat();
+    }
+}
+
+async function onSend(message, blockIndex, input) {
+    const ctx = getContext();
+    const mesId = ctx.chat.indexOf(message);
+    const block = findPhoneBlocks(message.mes)[blockIndex];
+    if (mesId < 0 || !block) {
+        notify('warning', '这段手机对话已经不在了，消息没发出去');
+        return;
+    }
+    if (mesId !== ctx.chat.length - 1) {
+        notify('info', '只有最新一楼的手机可以回复');
+        syncLiveFloor();
+        return;
+    }
+    const mine = buildMyLines(input, parseLines(block.body));
+    if (!mine.length) return;
+
+    commit(message, appendLines(message.mes, blockIndex, mine.map(formatLine)));
+    blockState(message, blockIndex).error = '';
+    // 先把"我"这行存下来，同时就去请求回复，不让存档拖慢"对方正在输入"
+    const saved = Promise.resolve(ctx.saveChat()).catch((err) => {
+        console.error(LOG, '保存聊天失败', err);
+        notify('error', '消息已写进正文，但保存聊天失败');
+    });
+    await requestReply(message, blockIndex, saved);
+}
+
+function onStop(message, blockIndex) {
+    blockState(message, blockIndex).pending?.abort();
+}
+
+function abortAll() {
+    for (const c of controllers) c.abort();
+    controllers.clear();
+}
+
+function rerender(mesId) {
+    const id = Number(mesId);
+    if (Number.isInteger(id)) renderFloor(id);
+    syncLiveFloor();
+}
+
+function bindEvents() {
+    const { eventSource, event_types: ev } = getContext();
+
+    eventSource.on(ev.CHAT_CHANGED, () => {
+        abortAll();
+        renderAll();
+    });
+    eventSource.on(ev.MORE_MESSAGES_LOADED, () => renderAll());
+    eventSource.on(ev.CHARACTER_MESSAGE_RENDERED, rerender);
+    eventSource.on(ev.USER_MESSAGE_RENDERED, rerender);
+    eventSource.on(ev.MESSAGE_UPDATED, rerender);
+    eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
+        const message = getContext().chat[Number(mesId)];
+        if (message) resetFloorState(message);
+        rerender(mesId);
+    });
+    eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
+    // 中途停止的流式消息不一定会再触发渲染事件，这里补一次
+    eventSource.on(ev.GENERATION_STOPPED, () => {
+        const last = getContext().chat.length - 1;
+        if (!document.querySelector(`#chat .mes[mesid="${last}"] .stphone`)) rerender(last);
+    });
+
+    // 取消编辑时酒馆直接重画正文、不发事件
+    document.addEventListener('click', (e) => {
+        const mes = e.target instanceof Element && e.target.closest('.mes_edit_cancel')?.closest('.mes');
+        if (!mes) return;
+        const mesId = Number(mes.getAttribute('mesid'));
+        setTimeout(() => rerender(mesId), 0);
+    }, true);
+}
+
+async function init() {
+    getSettings();
+    applySkin();
+    setHandlers({ onSend, onRetry: (message, blockIndex) => requestReply(message, blockIndex), onStop });
+    mountSettings({
+        onChange: (key) => {
+            if (key === 'skin') applySkin();
+            if (key === 'enabled') {
+                if (getSettings().enabled) renderAll();
+                else {
+                    abortAll();
+                    restoreAll();
+                }
+            }
+        },
+        onTest: () => generate([{ role: 'user', content: '这是一次连接测试，请只回复两个字：收到' }]),
+        onFetchModels: fetchCustomModels,
+    });
+    bindEvents();
+    renderAll();
+
+    try {
+        const core = await import('../../../../script.js');
+        if (typeof core.addCopyToCodeBlocks === 'function') setCodeHighlighter(core.addCopyToCodeBlocks);
+    } catch (err) {
+        console.debug(LOG, '拿不到酒馆的代码高亮函数，带手机的楼层里代码块不高亮', err);
+    }
+    console.log(LOG, '已加载');
+}
+
+globalThis.jQuery(() => {
+    init().catch((err) => console.error(LOG, '初始化失败', err));
+});

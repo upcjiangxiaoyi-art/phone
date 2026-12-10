@@ -1,0 +1,12 @@
+{
+    "display_name": "互动手机",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "upcjiangxiaoyi-art",
+    "version": "0.1.0",
+    "homePage": "https://github.com/upcjiangxiaoyi-art/phone",
+    "auto_update": true
+}
