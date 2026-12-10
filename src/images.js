@@ -129,6 +129,28 @@ export function atelierReferenceSets() {
     }
 }
 
+/**
+ * 画笺里的 API 预设清单（画笺 2.19.0 起）。supported=false 表示画笺太旧，还不能点名预设。
+ * @returns {{supported: boolean, presets: {id: string, name: string, model: string, size: string, quality: string}[], active: string, provider: string}}
+ */
+export function atelierPresets() {
+    const none = { supported: false, presets: [], active: '', provider: '' };
+    try {
+        const atelier = getAtelier();
+        if (typeof atelier?.presets !== 'function') return none;
+        const overview = atelier.presets();
+        return {
+            supported: true,
+            presets: Array.isArray(overview?.presets) ? overview.presets : [],
+            active: String(overview?.active ?? ''),
+            provider: String(overview?.provider ?? ''),
+        };
+    } catch (err) {
+        console.warn('[互动手机] 读取画笺的 API 预设失败', err);
+        return none;
+    }
+}
+
 function bytesToBase64(bytes) {
     let binary = '';
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -138,16 +160,30 @@ function bytesToBase64(bytes) {
 async function viaAtelier(settings, prompt, references, signal) {
     const atelier = getAtelier();
     if (!atelier) throw new Error('没找到画笺：没装、没启用，或者版本太旧（要 2.18.0 以上）');
+    // 手机单独选的 API 预设：不在了就明说，不悄悄用画笺当前那个（那个可能又大又贵）
+    const preset = settings.atelierPreset || '';
+    if (preset) {
+        const known = atelierPresets();
+        if (!known.supported) throw new Error('这个版本的画笺还不能给手机单独选预设：把画笺更新到 2.19.0 以上，或者在互动手机设置里把「画笺的 API 预设」改回跟随');
+        if (!known.presets.some((p) => p.id === preset)) throw new Error('给手机选的那个画笺 API 预设已经不在了，到互动手机设置里重新选一个');
+    }
     const result = await atelier.generate({
         prompt,
         ratio: settings.atelierRatio || undefined,
         quality: settings.atelierQuality?.trim() || undefined,
         referenceSets: references.map((r) => r.set),
+        preset: preset || undefined,
         signal,
     });
     const image = result?.images?.[0];
     if (!(image?.bytes instanceof Uint8Array) || !image.bytes.length) throw new Error('画笺没有返回图片');
-    return await saveToTavern(bytesToBase64(image.bytes));
+    const url = await saveToTavern(bytesToBase64(image.bytes));
+    return { url, via: [result.presetName, result.model, result.size].filter(Boolean).join(' · ') };
+}
+
+/** 这次用画笺出图走的是不是能垫图的那条路（GPT）。点名了预设就一定是；没点名看画笺现在的引擎。 */
+function atelierTakesReferences(settings) {
+    return !!settings.atelierPreset || atelierPresets().provider !== 'novelai';
 }
 
 /**
@@ -162,7 +198,7 @@ export function buildImagePrompt(desc, sender = '') {
     const fill = (text) => ctx.substituteParams(String(text ?? ''));
     const looks = settings.imageLooks.map((entry) => ({ name: fill(entry.name), look: fill(entry.look), ref: entry.ref ?? '' }));
     // 垫图只有画笺那条路能带
-    const references = settings.imageSource === 'atelier' && getAtelier()
+    const references = settings.imageSource === 'atelier' && getAtelier() && atelierTakesReferences(settings)
         ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets())
         : [];
     return { prompt: composeImagePrompt(desc, { sender, style: fill(settings.imageStyle), looks, references }), references };
@@ -171,16 +207,17 @@ export function buildImagePrompt(desc, sender = '') {
 /**
  * @param {string} desc 模型写的画面描述
  * @param {{sender?: string, signal?: AbortSignal}} [opts]
- * @returns {Promise<{url: string, prompt: string, references: {name: string, count: number}[]}>}
- *   存在酒馆本地的图片地址、实际用的提示词、带了谁的几张参考图
+ * @returns {Promise<{url: string, prompt: string, references: {name: string, count: number}[], via: string}>}
+ *   存在酒馆本地的图片地址、实际用的提示词、带了谁的几张参考图、用画笺出图时走的预设（预设名 · 模型 · 尺寸）
  */
 export async function generateImage(desc, { sender = '', signal } = {}) {
     const settings = getSettings();
     const { prompt, references } = buildImagePrompt(desc, sender);
     console.debug('[互动手机] 生图提示词：', prompt, references.length ? references : '');
     let url;
-    if (settings.imageSource === 'atelier') url = await viaAtelier(settings, prompt, references, signal);
+    let via = '';
+    if (settings.imageSource === 'atelier') ({ url, via } = await viaAtelier(settings, prompt, references, signal));
     else if (settings.imageSource === 'custom') url = await viaCustom(settings, prompt, signal);
     else url = await viaTavern(prompt);
-    return { url, prompt, references };
+    return { url, prompt, references, via };
 }

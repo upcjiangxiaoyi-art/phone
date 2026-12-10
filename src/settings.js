@@ -45,6 +45,7 @@ export const defaults = Object.freeze({
     imageLooks: [], // [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]
     atelierRatio: '', // '' = 画笺预设的默认尺寸 | square | portrait | landscape
     atelierQuality: '',
+    atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
     imageRule: DEFAULT_IMAGE_RULE,
 });
 
@@ -180,16 +181,20 @@ const HTML = `
         </label>
         <div data-when="imageSource=atelier">
           <small id="stphone_atelier_status"></small>
+          <label>画笺的 API 预设（手机单独用哪个）
+            <select class="text_pole" id="stphone_atelier_preset"></select>
+          </label>
+          <small id="stphone_atelier_preset_hint"></small>
           <div class="flex-container">
             <label class="flex1">比例
               <select class="text_pole" data-k="atelierRatio">
-                <option value="">跟画笺预设的默认尺寸</option>
+                <option value="">跟预设的默认尺寸</option>
                 <option value="portrait">竖图</option>
                 <option value="square">方图</option>
                 <option value="landscape">横图</option>
               </select>
             </label>
-            <label class="flex1">画质（可空）<input class="text_pole" type="text" data-k="atelierQuality" placeholder="跟画笺预设"></label>
+            <label class="flex1">画质（可空）<input class="text_pole" type="text" data-k="atelierQuality" placeholder="跟预设"></label>
           </div>
         </div>
         <div data-when="imageSource=tavern"><small>用酒馆「图像生成」扩展里配好的来源、模型和画风前缀出图。先在那边确认能正常生成。</small></div>
@@ -256,15 +261,47 @@ function writeInput(el, value) {
  * @param {() => Promise<string[]>} hooks.onFetchModels 拉自定义接口的模型列表
  * @param {() => Promise<void>} hooks.onTestImage 测试生图，成功后自己把图弹出来
  * @param {(name: string) => Promise<string>} hooks.onExtractLook 让模型从设定里整理出这个人的长相，没有就返回空串
- * @param {() => {available: boolean, version: string, sets: {id: string, name: string, count: number}[], character: string}} [hooks.getAtelierInfo] 画笺在不在、有哪些参考图组
+ * @param {() => {available: boolean, version: string, sets: {id: string, name: string, count: number}[], character: string, presets: {supported: boolean, presets: {id: string, name: string, model: string, size: string, quality: string}[], active: string, provider: string}}} [hooks.getAtelierInfo] 画笺在不在、有哪些参考图组和 API 预设
  */
-export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '' }) }) {
+export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
     const root = host.querySelector('.stphone-settings');
     const settings = getSettings();
     const toastr = globalThis.toastr;
+
+    // 手机单独用画笺的哪个 API 预设。选项是画笺里现有的预设，随时会变，每次都重新读
+    const presetPick = root.querySelector('#stphone_atelier_preset');
+    const presetHint = root.querySelector('#stphone_atelier_preset_hint');
+    const fillPresets = () => {
+        const { available, presets: known } = getAtelierInfo();
+        const current = settings.atelierPreset ?? '';
+        const now = known.provider === 'novelai' ? 'NovelAI' : known.presets.find((p) => p.id === known.active)?.name;
+        const options = [['', `跟随画笺当前用的${now ? `（现在是：${now}）` : '预设'}`]];
+        for (const p of known.presets) {
+            const detail = [p.model, p.size, p.quality && `画质 ${p.quality}`].filter(Boolean).join(' · ');
+            options.push([p.id, `${p.name || '未命名预设'}${detail ? `（${detail}）` : ''}`]);
+        }
+        if (current && !options.some(([value]) => value === current)) {
+            options.push([current, known.supported ? '这个预设已经不在画笺里了，重新选一个' : '之前选的预设（画笺更新到 2.19.0 以上才能用）']);
+        }
+        presetPick.replaceChildren(...options.map(([value, text]) => Object.assign(document.createElement('option'), { value, textContent: text })));
+        presetPick.value = current;
+        presetPick.disabled = !known.supported && !current;
+        presetHint.textContent = !available ? ''
+            : !known.supported ? '把画笺更新到 2.19.0 以上，就能给手机单独选一个 API 预设。'
+            : current ? '手机出图只走这个预设：地址、密钥、模型、尺寸、画质都用它的，垫图也走它。画笺卡片出图用哪个预设不受影响。'
+            : '想让手机出图快一点：在画笺里新建一个 API 预设，把尺寸和画质调低，再回这里选它。画笺卡片出图用的预设不受影响。';
+    };
+    presetPick.addEventListener('pointerdown', fillPresets);
+    presetPick.addEventListener('focus', fillPresets);
+    presetPick.addEventListener('change', () => {
+        settings.atelierPreset = presetPick.value;
+        saveSettings();
+        fillPresets();
+        onChange?.('atelierPreset');
+    });
 
     // data-when="设置项=值"：只在该设置项等于这个值时显示
     const syncMode = () => {
@@ -274,8 +311,9 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
         }
         const info = getAtelierInfo();
         root.querySelector('#stphone_atelier_status').textContent = info.available
-            ? `已连上画笺 ${info.version}。出图用画笺当前的引擎、API 预设和密钥；图存在酒馆的 /user/images/角色名/ 里，不进画笺的画廊。`
+            ? `已连上画笺 ${info.version}。接口和密钥都用画笺里配好的；图存在酒馆的 /user/images/角色名/ 里，不进画笺的画廊。`
             : '没找到画笺：请安装并启用画笺 2.18.0 以上的版本，然后刷新页面。';
+        fillPresets();
     };
 
     for (const el of root.querySelectorAll('[data-k]')) {
@@ -417,7 +455,10 @@ export function mountSettings({ onChange, onTest, onFetchModels, onTestImage, on
         syncMode();
     };
     for (const delay of [1500, 5000]) setTimeout(catchUp, delay);
-    root.querySelector('.inline-drawer-toggle')?.addEventListener('click', catchUp);
+    root.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
+        catchUp();
+        fillPresets();
+    });
     root.querySelector('#stphone_add_look').addEventListener('click', () => {
         // 第一个人物默认填当前角色卡的名字，省得手打
         const guess = settings.imageLooks.length ? '' : (getContext().name2 ?? '');

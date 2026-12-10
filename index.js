@@ -2,7 +2,7 @@
 // 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
 
 import { fetchCustomModels, generate } from './src/api.js';
-import { atelierReferenceSets, generateImage, getAtelier } from './src/images.js';
+import { atelierPresets, atelierReferenceSets, generateImage, getAtelier } from './src/images.js';
 import { ME, appendLines, buildMyLines, findPhoneBlocks, formatLine, locateBlock, parseLines, parseReply, setImageUrl } from './src/parser.js';
 import { buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -252,16 +252,17 @@ async function init() {
         },
         getAtelierInfo: () => {
             const atelier = getAtelier();
-            return { available: !!atelier, version: String(atelier?.version ?? ''), ...atelierReferenceSets() };
+            return { available: !!atelier, version: String(atelier?.version ?? ''), ...atelierReferenceSets(), presets: atelierPresets() };
         },
         onTestImage: async () => {
             // 有配长相的话拿第一个人试自拍，顺便能看出长相带没带上
             const who = getSettings().imageLooks.find((entry) => entry.name?.trim() && (entry.look?.trim() || entry.ref));
             const name = who ? getContext().substituteParams(who.name).split(/[\/、,，|]/)[0].trim() : '';
             const desc = name ? `${name}的自拍，坐在窗边，侧头看向镜头` : '一只兔子蹲在窗台上，窗外是傍晚的街道';
-            const { url, prompt, references } = await generateImage(desc, { sender: name });
+            const { url, prompt, references, via } = await generateImage(desc, { sender: name });
             const padded = references.length ? `\n\n垫图：${references.map((r) => `${r.name} ${r.count} 张`).join('，')}` : '';
-            await zoomImage(url, '测试图片', `实际发给生图接口的提示词：\n${prompt}${padded}`);
+            const route = via ? `\n\n画笺预设：${via}` : '';
+            await zoomImage(url, '测试图片', `实际发给生图接口的提示词：\n${prompt}${padded}${route}`);
         },
     });
     bindEvents();
