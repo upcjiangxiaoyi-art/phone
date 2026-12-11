@@ -456,6 +456,18 @@ export function sanitizeText(text) {
         .trim();
 }
 
+/**
+ * 输入框里已经打好的字，像是剧情正文（旁白、带引号的对白、动作），还是一句要发出去的短信。
+ * 有引号、星号，写着"拿起手机"之类的动作，或者比较长的，算正文；短短的几句算短信。猜错了弹窗里可以一键对调。
+ */
+export function looksLikeNarration(text) {
+    const s = String(text ?? '').trim();
+    if (!s) return false;
+    if (/[“”"「」『』*＊]/.test(s)) return true;
+    if (/(拿起|拿出|掏出|摸出|打开|解锁|点开|划开)了?手机/.test(s)) return true;
+    return [...s.replace(/\s/g, '')].length > 50;
+}
+
 /** user 在输入框里打的字 -> 要写进正文的"我"行。换行拆成多条。 */
 export function buildMyLines(input, threadLines) {
     const base = lastTime(threadLines);

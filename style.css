@@ -1140,6 +1140,23 @@ img.stphone-zoom {
     outline: 1px solid currentColor;
 }
 
+.stphone-compose-story textarea {
+    min-height: 3.2em;
+}
+
+.stphone-compose-swap.menu_button {
+    align-self: flex-start;
+    width: auto;
+    margin: -4px 0 0;
+    padding: 2px 10px;
+    font-size: 0.82em;
+    opacity: 0.85;
+}
+
+.stphone-compose-swap[hidden] {
+    display: none;
+}
+
 .stphone-compose-field[hidden] {
     display: none;
 }

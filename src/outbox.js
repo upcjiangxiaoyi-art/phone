@@ -41,6 +41,33 @@ function field(label, input) {
     return wrap;
 }
 
+/**
+ * 「手机前面的正文」那一格：先发这段旁白、对白，手机消息接在后面，同一楼。
+ * 输入框里本来就打着字时多一个对调按钮：猜错了哪段是正文、哪段是要发的话，点一下换过来。
+ * @param {string} value 一开始填什么
+ * @param {HTMLTextAreaElement | null} other 对调的另一格（要发的话）
+ */
+function storyField(value, other) {
+    const input = el('textarea', 'text_pole');
+    input.rows = 3;
+    input.placeholder = '可不写。写了就先发这段旁白、对白，手机接在后面';
+    input.value = value;
+    const wrap = field('手机前面的正文', input);
+    wrap.classList.add('stphone-compose-story');
+    let swap = null;
+    if (other) {
+        swap = el('button', 'menu_button stphone-compose-swap', '⇅ 和下面要发的话对调');
+        swap.type = 'button';
+        swap.title = '上面这段其实是要发出去的话（或者反过来），点一下换过来';
+        swap.addEventListener('click', (e) => {
+            e.preventDefault();
+            [input.value, other.value] = [other.value, input.value];
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+    return { input, wrap, swap };
+}
+
 /** 和 field 一样的排版，但里面是一排按钮，不能包在 label 里（点标题会误触第一个按钮）。 */
 function group(label, node) {
     const wrap = el('div', 'stphone-compose-field');
@@ -56,10 +83,12 @@ function group(label, node) {
  * @param {string} [init.text] 文字或语音的内容
  * @param {string} [init.first] 卡片第一格（地点、金额、歌名、标题）
  * @param {string} [init.second] 卡片第二格
- * @returns {Promise<{to: string, app: string, members: string[], text: string, reply: string} | null>}
+ * @param {string} [init.narration] 手机前面的正文（旁白、对白），和手机消息发在同一楼
+ * @param {boolean} [init.fromBox] 内容是从酒馆输入框里拿来的：给一个把正文和要发的话对调的按钮
+ * @returns {Promise<{to: string, app: string, members: string[], text: string, reply: string, narration: string} | null>}
  *   text 是可以直接写进正文的内容（卡片已经拼成方括号）；取消了是 null
  */
-export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone' } = {}) {
+export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone', narration = '', fromBox = false } = {}) {
     const ctx = getContext();
     const root = el('div', 'stphone-compose');
     root.append(el('h3', '', '📱 发消息'));
@@ -86,6 +115,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     secondInput.type = 'text';
     secondInput.value = second;
     const textField = field('说什么', textInput);
+    const story = storyField(narration, fromBox ? textInput : null);
     const firstField = field('', firstInput);
     const secondField = field('', secondInput);
 
@@ -96,6 +126,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     const showKind = () => {
         for (const chip of kinds.children) chip.classList.toggle('stphone-compose-kind--on', chip.dataset.kind === current.kind);
         textField.hidden = !!current.first;
+        if (story.swap) story.swap.hidden = !!current.first;
         firstField.hidden = !current.first;
         secondField.hidden = !current.second;
         textField.firstChild.textContent = current.kind === 'voice' ? '语音里说什么' : '说什么';
@@ -149,6 +180,8 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
 
     const error = el('div', 'stphone-compose-error');
     root.append(
+        story.wrap,
+        ...(story.swap ? [story.swap] : []),
         field('发给谁', toInput),
         chips,
         group('发什么', kinds),
@@ -179,6 +212,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         members: membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
         text: content().text,
         reply: replySelect.value,
+        narration: story.input.value.trim(),
     });
     const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
         okButton: '发送',
@@ -216,9 +250,9 @@ const MOMENT_MODES = [
  * @param {object} init
  * @param {boolean} init.vision 开没开识图：没开的话配了照片要写一句照片里是什么
  * @param {boolean} init.canDraw 开没开生图：开了才有"让 AI 画一张"
- * @returns {Promise<{text: string, file: File|null, photoNote: string, imageDesc: string, location: string, reply: string} | null>}
+ * @returns {Promise<{text: string, file: File|null, photoNote: string, imageDesc: string, location: string, reply: string, narration: string} | null>}
  */
-export async function askMoment({ text = '', location = '', reply = 'phone', vision = true, canDraw = false } = {}) {
+export async function askMoment({ text = '', location = '', reply = 'phone', vision = true, canDraw = false, narration = '', fromBox = false } = {}) {
     const ctx = getContext();
     const root = el('div', 'stphone-compose');
     root.append(el('h3', '', '📷 发朋友圈'));
@@ -227,6 +261,7 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
     textInput.rows = 4;
     textInput.placeholder = '这一刻的想法…';
     textInput.value = text;
+    const story = storyField(narration, fromBox ? textInput : null);
 
     const picker = el('input');
     picker.type = 'file';
@@ -291,6 +326,8 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
 
     const error = el('div', 'stphone-compose-error');
     root.append(
+        story.wrap,
+        ...(story.swap ? [story.swap] : []),
         field('说点什么', textInput),
         group('配图', photoRow),
         noteField,
@@ -308,6 +345,7 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
         imageDesc: file ? '' : drawInput.value.trim(),
         location: placeInput.value.trim(),
         reply: replySelect.value,
+        narration: story.input.value.trim(),
     });
     const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
         okButton: '发表',

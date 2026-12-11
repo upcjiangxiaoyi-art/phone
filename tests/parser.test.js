@@ -5,6 +5,7 @@ import {
     addMinutes,
     appendLines,
     buildMyLines,
+    looksLikeNarration,
     voiceSeconds,
     buildPhoneBlock,
     knownContacts,
@@ -436,4 +437,18 @@ test('主动发卡片：输入框里的一句话拆进两个格子', () => {
     assert.deepEqual(cards.cardFields('music', '晴天 - 周杰伦'), { first: '晴天', second: '周杰伦', ready: true });
     assert.deepEqual(cards.cardFields('link', '[今晚的月亮]'), { first: '今晚的月亮', second: '', ready: true });
     assert.deepEqual(cards.cardFields('voice', ''), { first: '', second: '', ready: false });
+});
+
+test('输入框里的字：像剧情正文的先发正文，短短一句的当成要发的话', () => {
+    const story = '今天天气很好，于是小葵打算叫室友一起来玩\n"哎！心心我们叫一下豆豆好不好？"\n拿起手机给豆豆发';
+    assert.equal(looksLikeNarration(story), true);
+    assert.equal(looksLikeNarration('她笑了一下：「走吧。」'), true);
+    assert.equal(looksLikeNarration('*伸了个懒腰*'), true);
+    assert.equal(looksLikeNarration('小葵掏出手机，想了想。'), true);
+    assert.equal(looksLikeNarration('我站在楼下，抬头看了一眼那扇亮着灯的窗户，风有点凉，手揣在兜里，站了很久很久，才慢慢往前走了两步，又停了下来。'), true);
+    assert.equal(looksLikeNarration('豆豆出来玩吗'), false);
+    assert.equal(looksLikeNarration('我出门了\n我到楼下了'), false);
+    assert.equal(looksLikeNarration('明天见（记得带伞）'), false);
+    assert.equal(looksLikeNarration('   '), false);
+    assert.equal(looksLikeNarration(null), false);
 });

@@ -7,7 +7,7 @@ import { addComments, addLikes, buildFeedBlock, feedImages, locatePost, parseFee
 import { askCompose, askMoment, importQuickReplies, replyMode } from './src/outbox.js';
 import {
     ME, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    cardFields, composeCard, lastTime, locateBlock, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
+    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -432,7 +432,7 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
  * @param {string} [o.imageDesc] 没配照片时，让生图接口画一张的画面描述
  * @param {string} o.reply phone：好友们直接来点赞评论；story：交给主 AI 接着写；none：放进输入框
  */
-async function postMoment({ text, file, photoNote, imageDesc, location, reply, time, app }) {
+async function postMoment({ text, file, photoNote, imageDesc, location, reply, time, app, narration = '' }) {
     const ctx = getContext();
     const settings = getSettings();
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
@@ -454,7 +454,10 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
     }
     const recent = recentPhoneTime(ctx.chat.slice(-6).map((m) => m.mes));
     const stamp = normalizeTime(time) || (recent ? addMinutes(recent, 1) : '');
-    const block = buildFeedBlock({ app: app || '朋友圈', time: stamp, text: said, images, location });
+    const lead = String(narration ?? '').trim();
+    const feed = buildFeedBlock({ app: app || '朋友圈', time: stamp, text: said, images, location });
+    // 前面的正文（旁白、对白）和这条动态发在同一楼，正文在前
+    const block = lead ? `${lead}\n\n${feed}` : feed;
 
     if (mode === 'none') {
         const box = document.querySelector('#send_textarea');
@@ -468,11 +471,11 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
         return;
     }
     const message = await postUserFloor(block);
-    const posted = findPhoneBlocks(message?.mes ?? '')[0];
+    const posted = findPhoneBlocks(message?.mes ?? '').at(-1);
     if (!posted || !isFeedBlock(posted) || ctx.chat.at(-1) !== message) throw new Error('动态发出去了，但没能变成朋友圈（可能被别的正则或扩展改过）');
     // 让生图接口画的配图：发出去就开始画，不用再点
     if (drawn && settings.imageEnabled) requestImage(message, posted.index, drawn);
-    if (mode === 'phone') requestFeedReply(message, posted.index, 0);
+    if (mode === 'phone') requestFeedReply(message, posted.index, parseFeed(posted.body).posts.length - 1);
     else setTimeout(() => ctx.generate('normal'), 100);
 }
 
@@ -489,18 +492,22 @@ async function momentCommand(args, value) {
             await postMoment({ text: direct, location: arg(args?.location), reply, ...common });
             return '';
         }
-        // 没写内容：弹窗，输入框里已经打好的字先填进去
+        // 没写内容：弹窗，输入框里已经打好的字先填进去。像剧情正文的放在动态前面那一格，短短一句的当成动态的文字
         const box = document.querySelector('#send_textarea');
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
+        const story = looksLikeNarration(boxText);
         const picked = await askMoment({
-            text: boxText,
+            text: story ? '' : boxText,
+            narration: story ? boxText : '',
+            fromBox: !!boxText,
             location: arg(args?.location),
             reply: reply || settings.momentReply,
             vision: !!settings.visionEnabled,
             canDraw: !!settings.imageEnabled,
         });
         if (!picked) return '';
-        if (boxText && picked.text.includes(boxText)) {
+        // 弹窗里看过、点了发表的，输入框里那段就算用掉了
+        if (boxText) {
             box.value = '';
             box.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -550,7 +557,7 @@ function contactChoices() {
  * @param {object} o
  * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：不发出去，放进输入框让 user 接着写正文
  */
-async function startThread({ to, app, members = [], text, reply, time }) {
+async function startThread({ to, app, members = [], text, reply, time, narration = '' }) {
     const ctx = getContext();
     const settings = getSettings();
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
@@ -561,6 +568,9 @@ async function startThread({ to, app, members = [], text, reply, time }) {
     const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
     const lastId = ctx.chat.length - 1;
     const last = ctx.chat[lastId];
+    // 手机前面的正文（旁白、对白）：和手机消息发在同一楼，正文在前
+    const lead = String(narration ?? '').trim();
+    const withLead = (block) => (lead ? `${lead}\n\n${block}` : block);
 
     // 新开一段对话时的整块 <phone>
     const freshBlock = () => {
@@ -577,7 +587,7 @@ async function startThread({ to, app, members = [], text, reply, time }) {
         const box = document.querySelector('#send_textarea');
         if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
         const before = box.value.replace(/\s+$/, '');
-        box.value = `${before ? `${before}\n` : ''}${freshBlock()}\n`;
+        box.value = `${before ? `${before}\n` : ''}${withLead(freshBlock())}\n`;
         box.dispatchEvent(new Event('input', { bubbles: true }));
         box.focus();
         box.setSelectionRange(box.value.length, box.value.length);
@@ -585,7 +595,8 @@ async function startThread({ to, app, members = [], text, reply, time }) {
         return;
     }
 
-    const live = last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app));
+    // 前面带着正文的，总是新开一楼：正文没法塞进上一楼里
+    const live = !lead && last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app));
     if (live) {
         if (blockState(last, live.index).pending) throw new Error('对方正在回消息，等一下再发');
         if (mode === 'phone') {
@@ -598,9 +609,10 @@ async function startThread({ to, app, members = [], text, reply, time }) {
         await ctx.saveChat();
         rerender(lastId);
     } else {
-        const message = await postUserFloor(freshBlock());
-        const block = findPhoneBlocks(message?.mes ?? '')[0];
-        if (!block || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
+        const message = await postUserFloor(withLead(freshBlock()));
+        // 正文里可能自己就带着手机块，刚发的这段总是最后一个
+        const block = findPhoneBlocks(message?.mes ?? '').at(-1);
+        if (!block || block.contact !== contact || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
         if (mode === 'phone') {
             requestReply(message, block.index);
             return;
@@ -617,10 +629,13 @@ async function phoneCommand(args, value) {
     try {
         const box = document.querySelector('#send_textarea');
         let text = arg(value);
-        // 没写内容就用输入框里已经打好的字（斜杠开头的是命令，不算）
+        // 没写内容就用输入框里已经打好的字（斜杠开头的是命令，不算）：
+        // 像剧情正文的（旁白、带引号的对白）先发出去，手机接在后面；短短一句的当成要发的话
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
         const fromBox = !text && !!boxText;
-        if (fromBox) text = boxText;
+        let narration = '';
+        if (fromBox && looksLikeNarration(boxText)) narration = boxText;
+        else if (fromBox) text = boxText;
         let to = arg(args?.to);
         let app = arg(args?.app);
         let members = splitMembers(arg(args?.members));
@@ -643,9 +658,10 @@ async function phoneCommand(args, value) {
                 text: kind === 'text' ? text : (kind === 'voice' ? fields.first : ''),
                 first: fields?.first ?? '', second: fields?.second ?? '',
                 reply: reply || settings.composeReply,
+                narration, fromBox,
             });
             if (!picked) return '';
-            ({ to, app, members, text, reply } = picked);
+            ({ to, app, members, text, reply, narration } = picked);
         } else {
             text = ready;
         }
@@ -653,7 +669,7 @@ async function phoneCommand(args, value) {
             box.value = '';
             box.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        await startThread({ to, app, members, text, reply, time: arg(args?.time) });
+        await startThread({ to, app, members, text, reply, time: arg(args?.time), narration });
     } catch (err) {
         notify('error', String(err?.message ?? err));
         console.error(LOG, '主动发消息失败', err);
