@@ -492,13 +492,12 @@ async function momentCommand(args, value) {
             await postMoment({ text: direct, location: arg(args?.location), reply, ...common });
             return '';
         }
-        // 没写内容：弹窗，输入框里已经打好的字先填进去。像剧情正文的放在动态前面那一格，短短一句的当成动态的文字
+        // 没写内容：弹窗。输入框里已经打好的字是剧情正文，放在动态前面那一格；其实是动态的文字的话，弹窗里点一下对调
         const box = document.querySelector('#send_textarea');
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
-        const story = looksLikeNarration(boxText);
         const picked = await askMoment({
-            text: story ? '' : boxText,
-            narration: story ? boxText : '',
+            text: '',
+            narration: boxText,
             fromBox: !!boxText,
             location: arg(args?.location),
             reply: reply || settings.momentReply,
@@ -629,12 +628,15 @@ async function phoneCommand(args, value) {
     try {
         const box = document.querySelector('#send_textarea');
         let text = arg(value);
-        // 没写内容就用输入框里已经打好的字（斜杠开头的是命令，不算）：
-        // 像剧情正文的（旁白、带引号的对白）先发出去，手机接在后面；短短一句的当成要发的话
+        // 没写内容时，输入框里已经打好的字（斜杠开头的是命令，不算）怎么用：
+        // 「发消息」：输入框里写的是剧情正文，先发出去，手机接在后面，要发的话在弹窗里写。
+        // 指了发给谁、或者指了发哪种卡片的（「发给TA」「语音」「红包」……）：这些按钮就是把打好的字发出去用的，
+        // 短短一句当成要发的内容，像旁白对白的才当正文。
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
         const fromBox = !text && !!boxText;
+        const direct = !!arg(args?.to) || !!arg(args?.type);
         let narration = '';
-        if (fromBox && looksLikeNarration(boxText)) narration = boxText;
+        if (fromBox && (!direct || looksLikeNarration(boxText))) narration = boxText;
         else if (fromBox) text = boxText;
         let to = arg(args?.to);
         let app = arg(args?.app);
