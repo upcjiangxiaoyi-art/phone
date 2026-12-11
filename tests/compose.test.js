@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { composeImagePrompt, lookNames, matchLooks, planReferences, referenceHint, splitNames } from '../src/compose.js';
+import { composeImagePrompt, lookNames, matchLooks, mergeLooks, planReferences, referenceHint, splitNames } from '../src/compose.js';
 
 const LOOKS = [
     { name: '斯长留/长留', look: '三十岁男性，黑色短发，单眼皮，左眉有一道浅疤' },
@@ -95,4 +95,16 @@ test('垫图说明：一个人说是谁的长相，多个人说清第几张是�
         composeImagePrompt('车里的自拍', { sender: '斯长留', looks: LOOKS, style: '胶片感', references: [{ name: '斯长留', count: 2 }] }),
         '车里的自拍\n斯长留的长相：三十岁男性，黑色短发，单眼皮，左眉有一道浅疤\n参考图是斯长留的长相，只参考人物的脸和发型，画面内容和画风以文字为准。\n胶片感',
     );
+});
+
+test('人物名单合并：这张卡的排前面，通用名单里重名的那条不要', () => {
+    const card = [{ name: '斯长留/长留', look: '卡里的长相' }, { name: '陈呈', look: '飞行员' }];
+    const common = [{ name: '长留', look: '通用的旧长相' }, { name: '陆羽', look: '我自己' }, { name: '', look: '没名字' }];
+    assert.deepEqual(mergeLooks(card, common).map((e) => e.look), ['卡里的长相', '飞行员', '我自己']);
+    assert.deepEqual(mergeLooks([], common).map((e) => e.look), ['通用的旧长相', '我自己']);
+    // 大小写不分；同一份名单里重名的都留着，和以前一样
+    assert.deepEqual(mergeLooks([{ name: 'Sera', look: 'a' }, { name: 'sera', look: 'b' }], [{ name: 'SERA/小莎', look: 'c' }]).map((e) => e.look), ['a', 'b']);
+    assert.deepEqual(mergeLooks(null, undefined, common.slice(1, 2)).map((e) => e.name), ['陆羽']);
+    // 合并出来的照样拿去匹配
+    assert.deepEqual(matchLooks('长留靠在窗边', mergeLooks(card, common)).map((e) => e.look), ['卡里的长相']);
 });

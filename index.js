@@ -4,6 +4,7 @@
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
 import { addComments, addLikes, buildFeedBlock, feedImages, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
+import { activeLooks } from './src/looks.js';
 import { askCompose, askMoment, importQuickReplies, replyMode } from './src/outbox.js';
 import {
     ME, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
@@ -814,8 +815,8 @@ async function init() {
         },
         onTestImage: async () => {
             // 有配长相的话拿第一个人试自拍，顺便能看出长相带没带上
-            const who = getSettings().imageLooks.find((entry) => entry.name?.trim() && (entry.look?.trim() || entry.ref));
-            const name = who ? getContext().substituteParams(who.name).split(/[\/、,，|]/)[0].trim() : '';
+            const who = activeLooks((text) => getContext().substituteParams(text)).find((entry) => entry.name?.trim() && (entry.look?.trim() || entry.ref));
+            const name = who ? who.name.split(/[\/、,，|]/)[0].trim() : '';
             const desc = name ? `${name}的自拍，坐在窗边，侧头看向镜头` : '一只兔子蹲在窗台上，窗外是傍晚的街道';
             const { url, prompt, references, via } = await generateImage(desc, { sender: name });
             const padded = references.length ? `\n\n垫图：${references.map((r) => `${r.name} ${r.count} 张`).join('，')}` : '';

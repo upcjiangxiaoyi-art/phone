@@ -39,6 +39,27 @@ export function matchLooks(desc, looks, sender = '') {
 }
 
 /**
+ * 几份人物名单合成一份：排在前面的名单优先，后面名单里和前面重名的人不要（同一份名单里的不管）。
+ * 用来让「这张卡的人物」盖过「所有卡通用」里同名的那条。
+ * @param {...{name: string, look?: string, ref?: string}[]} lists
+ */
+export function mergeLooks(...lists) {
+    const taken = new Set();
+    const merged = [];
+    for (const list of lists) {
+        const mine = [];
+        for (const entry of Array.isArray(list) ? list : []) {
+            const names = splitNames(entry?.name).map((n) => n.toLowerCase());
+            if (!names.length || names.some((n) => taken.has(n))) continue;
+            mine.push(...names);
+            merged.push(entry);
+        }
+        for (const name of mine) taken.add(name);
+    }
+    return merged;
+}
+
+/**
  * 画面里的人各自垫哪组参考图、实际能带几张。按人物顺序排，总共最多 MAX_REFERENCES 张，同一组不重复带。
  * @param {{name: string, ref: string}[]} hits matchLooks 的结果
  * @param {{sets?: {id: string, count: number, useReferences?: boolean}[], character?: string}} overview 画笺的参考图组清单

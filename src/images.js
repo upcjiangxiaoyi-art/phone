@@ -2,6 +2,7 @@
 // 不管哪种，最后图片都存在酒馆本地（/user/images/...），正文里只记本地地址。
 
 import { composeImagePrompt, matchLooks, planReferences } from './compose.js';
+import { activeLooks } from './looks.js';
 import { getContext, getSettings } from './settings.js';
 
 function endpoint(url, path) {
@@ -235,7 +236,7 @@ export function buildImagePrompt(desc, sender = '') {
     const settings = getSettings();
     const ctx = getContext();
     const fill = (text) => ctx.substituteParams(String(text ?? ''));
-    const looks = settings.imageLooks.map((entry) => ({ name: fill(entry.name), look: fill(entry.look), ref: entry.ref ?? '' }));
+    const looks = activeLooks(fill);
     // 垫图只有画笺那条路能带
     const references = settings.imageSource === 'atelier' && getAtelier() && atelierTakesReferences(settings)
         ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets())

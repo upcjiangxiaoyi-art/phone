@@ -1,5 +1,6 @@
 // 设置的默认值、读写，以及扩展面板里的配置页。
 
+import { flushLooks, lookScope, saveScopeLooks, scopeLooks } from './looks.js';
 import { WORLDBOOK_NAME, applySpeakRule } from './worldbook.js';
 
 export const SETTINGS_KEY = 'interactive_phone';
@@ -46,7 +47,8 @@ export const defaults = Object.freeze({
     imageSize: '',
     imageQuality: '',
     imageStyle: '',
-    imageLooks: [], // [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]
+    imageLooks: [], // 所有卡通用的人物 [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]；每张卡自己的人物存在卡里，见 looks.js
+    imageLooksByGroup: null, // 群聊自己的人物：{ 群 id: [同上] }
     atelierRatio: '', // '' = 画笺预设的默认尺寸 | square | portrait | landscape
     atelierQuality: '',
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
@@ -80,6 +82,7 @@ export function getSettings() {
     }
     if (OLD_IMAGE_RULES.includes(s.imageRule)) s.imageRule = DEFAULT_IMAGE_RULE;
     if (!Array.isArray(s.imageLooks)) s.imageLooks = [];
+    if (!s.imageLooksByGroup || typeof s.imageLooksByGroup !== 'object' || Array.isArray(s.imageLooksByGroup)) s.imageLooksByGroup = {};
     return s;
 }
 
@@ -265,9 +268,15 @@ const HTML = `
         <div class="stphone-looks">
           <b>人物长相</b>
           <small>画面描述里提到这个人的名字，或者是这个人发的自拍，就自动把长相带给生图接口。名字可以写多个，用 / 隔开。长相只写固定的外貌（脸、发型、体型），衣着表情让模型每次自己写。懒得写可以点魔法棒，让 AI 从当前角色卡里整理。生图来源选了画笺时，每个人还能选一组画笺的参考图来垫，出来的脸更像。</small>
-          <div class="stphone-looks-list"></div>
+          <div class="stphone-looks-head"><b class="stphone-looks-card-title">这张卡的人物</b><small class="stphone-looks-card-note"></small></div>
+          <div class="stphone-looks-list" data-scope="card"></div>
           <div class="flex-container">
             <div class="menu_button menu_button_icon" id="stphone_add_look"><i class="fa-solid fa-user-plus"></i><span>添加人物</span></div>
+          </div>
+          <div class="stphone-looks-head"><b>所有卡通用</b><small>每张卡、每个聊天都生效，适合放你自己。和这张卡里的人重名时，用这张卡的。</small></div>
+          <div class="stphone-looks-list" data-scope="common"></div>
+          <div class="flex-container">
+            <div class="menu_button menu_button_icon" id="stphone_add_common_look"><i class="fa-solid fa-user-plus"></i><span>添加通用人物</span></div>
           </div>
         </div>
         <label>给回短信模型的发图规则（接在插件预设后面）
@@ -457,9 +466,13 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         saveSettings();
     });
 
-    const looksList = root.querySelector('.stphone-looks-list');
-    const renderLooks = () => {
-        looksList.replaceChildren(...settings.imageLooks.map((entry, i) => {
+    const cardList = root.querySelector('.stphone-looks-list[data-scope="card"]');
+    const commonList = root.querySelector('.stphone-looks-list[data-scope="common"]');
+    const cardTitle = root.querySelector('.stphone-looks-card-title');
+    const cardNote = root.querySelector('.stphone-looks-card-note');
+    const addCard = root.querySelector('#stphone_add_look');
+    /** 一份人物名单画成一行行可以改的格子。commit：这份名单改了以后怎么存；move：这一行上那个「换个地方放」的按钮。 */
+    const lookRows = (list, commit, move) => list.map((entry) => {
             const row = document.createElement('div');
             row.className = 'stphone-look';
             const name = Object.assign(document.createElement('input'), { className: 'text_pole', type: 'text', placeholder: '名字，如 斯长留/长留', value: entry.name ?? '' });
@@ -478,10 +491,11 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                     const found = await onExtractLook(name.value);
                     if (!found) {
                         toastr?.warning('设定里没找到这个人的外貌描写，手动写一下吧', '互动手机');
-                    } else if (settings.imageLooks.includes(entry)) {
+                    } else if (list.includes(entry)) {
                         entry.look = found;
                         look.value = found;
-                        saveSettings();
+                        commit();
+                        flushLooks();
                         toastr?.success('整理好了，可以再自己改改', '互动手机');
                     }
                 } catch (err) {
@@ -492,21 +506,31 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
             });
             name.addEventListener('input', () => {
                 entry.name = name.value;
-                saveSettings();
+                commit();
             });
             look.addEventListener('input', () => {
                 entry.look = look.value;
-                saveSettings();
+                commit();
             });
+            // 写完一格就落盘，不等那一小会儿
+            name.addEventListener('change', flushLooks);
+            look.addEventListener('change', flushLooks);
             del.addEventListener('click', () => {
-                settings.imageLooks.splice(i, 1);
-                saveSettings();
+                list.splice(list.indexOf(entry), 1);
+                commit();
+                flushLooks();
                 renderLooks();
             });
             const head = document.createElement('div');
             head.className = 'flex-container';
             name.classList.add('flex1');
-            head.append(name, wand, del);
+            head.append(name, wand);
+            if (move) {
+                const swap = Object.assign(document.createElement('div'), { className: `menu_button fa-solid ${move.icon} stphone-look-move`, title: move.title });
+                swap.addEventListener('click', () => move.run(entry));
+                head.append(swap);
+            }
+            head.append(del);
             row.append(head, look);
             // 垫图：画笺在的时候才出现；选的是画笺里的参考图组
             const info = getAtelierInfo();
@@ -530,12 +554,62 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                 pick.addEventListener('focus', fill);
                 pick.addEventListener('change', () => {
                     entry.ref = pick.value;
-                    saveSettings();
+                    commit();
+                    flushLooks();
                 });
                 row.append(pick);
             }
             return row;
+    });
+    const renderLooks = () => {
+        const scope = lookScope();
+        const mine = scopeLooks(scope);
+        const saveMine = () => saveScopeLooks(scope, mine);
+        const common = settings.imageLooks;
+        const here = scope.kind === 'group' ? '这个群' : '这张卡';
+        cardTitle.textContent = scope.kind === 'none' ? '这张卡的人物' : `${here}的人物（${scope.label}）`;
+        cardNote.textContent = scope.kind === 'card' ? '存在这张角色卡里，换卡自动换，导出、复制这张卡时也跟着走。'
+            : scope.kind === 'group' ? '只在这个群聊里生效。群里每张卡自己存的人物也会一起生效。'
+                : '先打开一段聊天，这里就是那张卡自己的人物。';
+        addCard.classList.toggle('disabled', scope.kind === 'none');
+        cardList.replaceChildren(...lookRows(mine, saveMine, {
+            icon: 'fa-globe',
+            title: '改成所有卡通用',
+            run: (entry) => {
+                mine.splice(mine.indexOf(entry), 1);
+                common.push(entry);
+                saveMine();
+                saveSettings();
+                flushLooks();
+                renderLooks();
+            },
         }));
+        commonList.replaceChildren(...lookRows(common, saveSettings, scope.kind === 'none' ? null : {
+            icon: 'fa-address-card',
+            title: `只给${here}用（移到「${here}的人物」里）`,
+            run: (entry) => {
+                common.splice(common.indexOf(entry), 1);
+                mine.push(entry);
+                saveMine();
+                saveSettings();
+                flushLooks();
+                renderLooks();
+            },
+        }));
+        // 新加的那一行要能接着被改：名单是空的时候 scopeLooks 给的是个临时数组，存一次才算数
+        addCard.onclick = () => {
+            if (scope.kind === 'none') {
+                toastr?.warning('先打开一段聊天，才知道是哪张卡；或者加到下面「所有卡通用」里', '互动手机');
+                return;
+            }
+            // 第一个人物默认填当前角色卡的名字，省得手打
+            const guess = mine.length || scope.kind !== 'card' ? '' : (getContext().name2 ?? '');
+            mine.push({ name: guess, look: '', ref: '' });
+            saveMine();
+            flushLooks();
+            renderLooks();
+            cardList.lastElementChild?.querySelector(guess ? 'textarea' : 'input')?.focus();
+        };
     };
     renderLooks();
     // 画笺可能比这个插件晚加载：等它出现后把垫图的下拉框补上
@@ -552,13 +626,16 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         catchUp();
         fillPresets();
     });
-    root.querySelector('#stphone_add_look').addEventListener('click', () => {
-        // 第一个人物默认填当前角色卡的名字，省得手打
-        const guess = settings.imageLooks.length ? '' : (getContext().name2 ?? '');
-        settings.imageLooks.push({ name: guess, look: '', ref: '' });
+    root.querySelector('#stphone_add_common_look').addEventListener('click', () => {
+        settings.imageLooks.push({ name: '', look: '', ref: '' });
         saveSettings();
         renderLooks();
-        looksList.lastElementChild?.querySelector(guess ? 'textarea' : 'input')?.focus();
+        commonList.lastElementChild?.querySelector('input')?.focus();
+    });
+    // 换卡、换聊天：把上一张卡没写完的先写掉，名单换成这张卡的
+    getContext().eventSource.on(getContext().eventTypes.CHAT_CHANGED, () => {
+        flushLooks();
+        renderLooks();
     });
 
     root.querySelector('#stphone_reset_image_rule').addEventListener('click', () => {
