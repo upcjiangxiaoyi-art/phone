@@ -37,7 +37,7 @@ export const defaults = Object.freeze({
     preset: DEFAULT_PRESET,
     skin: 'light',
     imageEnabled: false,
-    autoImage: true, // 主 AI 在正文里写的图片消息也自动生成（每个 <phone> 第一张，一楼最多三张）；关掉就是点一下才生成
+    autoImage: true, // 主 AI 在正文里写的图片也自动生成（聊天和朋友圈每个 <phone> 第一张，屏幕的配图都出，一楼最多三张）；关掉就是点一下才生成
     imageSource: 'tavern', // tavern | custom | atelier（画笺）
     imageUrl: '',
     imageKey: '',
@@ -144,12 +144,12 @@ const HTML = `
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
-      <label class="checkbox_label"><input type="checkbox" data-k="enabled"><span>启用（把正文里的 &lt;phone&gt; 画成手机面板）</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="enabled"><span>启用（把正文里的 &lt;phone&gt; 和微博、热搜这些屏幕画成手机面板）</span></label>
 
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_import_wb"><i class="fa-solid fa-book"></i><span>一键导入并启用世界书</span></div>
       </div>
-      <small>教主 AI 输出手机标签的规则，导入后设为全局启用。插件更新后再点一次就是更新到新版。</small>
+      <small>教主 AI 输出手机标签的规则：聊天、朋友圈，还有微博、热搜、短信、小红书、论坛、锁屏通知这些屏幕（原来「小手机·十二件套」那套，现在插件直接画，不用再挂正则）。导入后设为全局启用；用不上的屏幕在世界书里关掉那一条就行。插件更新后再点一次就是更新到新版。</small>
       <label class="checkbox_label"><input type="checkbox" data-k="speakForMe"><span>抢话模式：主 AI 可以偶尔替我在手机里发消息</span></label>
       <small>关着（默认）：手机里“我”的消息只有你亲手发的。开着：主 AI 可以替你回一两句顺手的话，但表白、答应、和好这类大事，还有发图、转账、红包都留给你，最后一条也总是对方的，等你接。切的是世界书里的两条规则。</small>
 

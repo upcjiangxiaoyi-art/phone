@@ -11,6 +11,7 @@ import {
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { screenImages } from './src/screens.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
 
 const LOG = '[互动手机]';
@@ -28,9 +29,10 @@ function commit(message, text) {
     }
 }
 
-/** 一个 <phone> 里所有的图片和发图的人：聊天是一条条图片消息，朋友圈是动态的配图。 */
+/** 一个手机块里所有的图片和发图的人：聊天是一条条图片消息，朋友圈是动态的配图，屏幕是 [Pic|描述]。 */
 function blockImages(block) {
     if (!block) return [];
+    if (block.screen) return screenImages(block.screen, block.body);
     if (isFeedBlock(block)) return feedImages(block.body);
     return parseLines(block.body).filter((l) => l.image).map((l) => ({ ...l.image, sender: l.sender }));
 }
@@ -62,7 +64,8 @@ async function requestImage(message, blockIndex, desc) {
     }
 }
 
-// 主 AI 刚写完的一楼里自动出图的上限：每个 <phone> 只出第一张，一楼最多这么多张，其余的留成卡片，想看再点
+// 主 AI 刚写完的一楼里自动出图的上限：聊天和朋友圈每个 <phone> 只出第一张，屏幕（微博、小红书……）的配图都出；
+// 一楼最多这么多张，其余的留成卡片，想看再点
 const AUTO_IMAGES_PER_FLOOR = 3;
 const autoTried = new WeakMap();
 
@@ -80,15 +83,17 @@ function autoImages(mesId) {
     if (!tried) autoTried.set(message, (tried = new Set()));
     let left = AUTO_IMAGES_PER_FLOOR;
     for (const block of findPhoneBlocks(message.mes)) {
-        if (left <= 0) break;
-        const first = blockImages(block)[0];
-        if (!first || first.url) continue;
-        // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
-        const key = `${message.swipe_id ?? 0}:${block.index}:${first.desc}`;
-        if (tried.has(key)) continue;
-        tried.add(key);
-        left--;
-        requestImage(message, block.index, first.desc);
+        const all = blockImages(block);
+        for (const image of block.screen ? all : all.slice(0, 1)) {
+            if (left <= 0) break;
+            if (image.url) continue;
+            // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
+            const key = `${message.swipe_id ?? 0}:${block.index}:${image.desc}`;
+            if (tried.has(key)) continue;
+            tried.add(key);
+            left--;
+            requestImage(message, block.index, image.desc);
+        }
     }
 }
 

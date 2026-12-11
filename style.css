@@ -1143,3 +1143,1738 @@ img.stphone-zoom {
 .stphone-compose-field[hidden] {
     display: none;
 }
+
+/* ───────── 屏幕：微博、热搜榜、朋友圈、短信、小红书、论坛、锁屏通知、抖音、邮件、外卖、豆瓣小组、支付宝 ───────── */
+/* 各家 app 自己的主色写死；底色、字色、分割线走 --sx-* 变量，深色皮肤只换这几个。 */
+.stphone .stphone-scr {
+    --sx-bg: #ffffff;
+    --sx-page: #f4f5f7;
+    --sx-text: #333333;
+    --sx-strong: #1c1c1c;
+    --sx-sub: #939393;
+    --sx-line: #efefef;
+    --sx-soft: #f7f7f8;
+    --sx-link: #507daf;
+    --sx-name: #576b95;
+    --sx-bubble: #e9e9eb;
+    display: block;
+    max-height: min(calc(var(--stphone-max-height) * 1.4), 85vh);
+    padding: 0;
+    background: var(--sx-bg);
+    color: var(--sx-text);
+    line-height: 1.5;
+}
+
+:root[data-stphone-skin="dark"] .stphone .stphone-scr {
+    --sx-bg: #1c1c1e;
+    --sx-page: #131315;
+    --sx-text: #d6d6d6;
+    --sx-strong: #f2f2f2;
+    --sx-sub: #8e8e93;
+    --sx-line: #2f2f31;
+    --sx-soft: #252527;
+    --sx-link: #7fa7d8;
+    --sx-name: #8fa3d0;
+    --sx-bubble: #3a3a3c;
+}
+
+:root[data-stphone-height="full"] .stphone .stphone-scr {
+    max-height: none;
+}
+
+.stphone .stphone-scr i,
+.stphone .stphone-scr b,
+.stphone .stphone-scr small {
+    color: inherit;
+    font-style: normal;
+}
+
+.stphone .stphone-scr svg {
+    flex: none;
+    width: 1.2em;
+    height: 1.2em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.stphone-scr .sx-tp {
+    color: var(--sx-link);
+}
+
+.stphone-scr .sx-tx,
+.stphone-scr .sx-cc,
+.stphone-scr .sx-rc,
+.stphone-scr .sx-bb,
+.stphone-scr .sx-co,
+.stphone-scr .sx-p,
+.stphone-scr .sx-note,
+.stphone-scr .sx-qt {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.stphone-scr .stphone-avatar {
+    width: 2.6em;
+    height: 2.6em;
+    border-radius: 50%;
+}
+
+.stphone-scr .sx-c .stphone-avatar {
+    width: 2.3em;
+    height: 2.3em;
+    font-size: 0.8em;
+}
+
+.stphone-scr .sx-cb {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* 配图：生成好了是图，没生成是一块带描述的渐变色 */
+.stphone .stphone-scr .stphone-photo {
+    padding: 0;
+    overflow: hidden;
+    border-radius: 6px;
+    background: none;
+}
+
+.stphone .stphone-scr .stphone-photo img {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    object-fit: cover;
+}
+
+.stphone .stphone-scr .stphone-photo--empty {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    max-width: none;
+    padding: 0.6em 0.7em;
+    border: 0;
+    background: linear-gradient(135deg, #2c3a74, #8a74c9);
+    color: #ffffff;
+    font-size: 0.82em;
+    line-height: 1.4;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.stphone .stphone-scr .stphone-photo--empty:nth-child(4n + 2) {
+    background: linear-gradient(135deg, #8a74c9, #f3a6c4);
+}
+
+.stphone .stphone-scr .stphone-photo--empty:nth-child(4n + 3) {
+    background: linear-gradient(135deg, #d98aa6, #f0b98a);
+}
+
+.stphone .stphone-scr .stphone-photo--empty:nth-child(4n + 4) {
+    background: linear-gradient(135deg, #3d5a9e, #6fc3d6);
+}
+
+.stphone .stphone-scr .stphone-photo .stphone-photo-status {
+    color: rgba(255, 255, 255, 0.88);
+}
+
+.stphone-scr .sx-pics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+}
+
+.stphone-scr .sx-pics--two {
+    grid-template-columns: 1fr 1fr;
+}
+
+.stphone-scr .sx-pics--one {
+    grid-template-columns: 1fr;
+}
+
+.stphone-scr .sx-pics .stphone-photo {
+    aspect-ratio: 1;
+}
+
+.stphone .stphone-scr .sx-pics--one .stphone-photo {
+    aspect-ratio: auto;
+    min-height: 9em;
+}
+
+.stphone .stphone-scr .sx-pics--one .stphone-photo img {
+    height: auto;
+    max-height: 24em;
+}
+
+/* 微博 */
+.stphone-scr--weibo .sx-app {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0.6em 0.95em;
+    border-bottom: 1px solid var(--sx-line);
+    color: #ff8200;
+    font-size: 0.8em;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.stphone-scr--weibo .sx-app i {
+    width: 0.65em;
+    height: 0.65em;
+    border-radius: 50%;
+    background: #ff8200;
+}
+
+.stphone-scr--weibo .sx-hd {
+    display: flex;
+    align-items: center;
+    gap: 0.65em;
+    padding: 0.8em 0.95em 0.4em;
+}
+
+.stphone-scr--weibo .sx-face {
+    position: relative;
+    flex: none;
+}
+
+.stphone-scr--weibo .sx-v {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--sx-bg);
+    border-radius: 50%;
+    background: #ffb000;
+    color: #ffffff;
+    font-size: 9px;
+    font-style: italic;
+    font-weight: 900;
+    line-height: 1;
+}
+
+.stphone-scr--weibo .sx-nm {
+    color: var(--sx-strong);
+    font-weight: 600;
+}
+
+.stphone-scr--weibo .sx-vip {
+    color: #f86400;
+}
+
+.stphone-scr--weibo .sx-tm {
+    margin-top: 0.15em;
+    color: var(--sx-sub);
+    font-size: 0.77em;
+}
+
+.stphone-scr--weibo .sx-tx {
+    padding: 0.25em 0.95em 0.65em;
+    line-height: 1.7;
+}
+
+.stphone-scr--weibo .sx-pics {
+    padding: 0 0.95em 0.8em;
+}
+
+.stphone-scr--weibo .sx-act {
+    display: flex;
+    border-top: 1px solid var(--sx-line);
+}
+
+.stphone-scr--weibo .sx-act > span {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35em;
+    padding: 0.65em 0;
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+.stphone-scr--weibo .sx-cmts {
+    padding: 0.1em 0.95em 0.4em;
+    background: var(--sx-soft);
+}
+
+.stphone-scr--weibo .sx-ch {
+    padding: 0.65em 0 0.25em;
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--weibo .sx-c {
+    display: flex;
+    gap: 0.6em;
+    padding: 0.6em 0;
+    border-bottom: 1px solid var(--sx-line);
+}
+
+.stphone-scr--weibo .sx-c:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--weibo .sx-cn {
+    color: #eb7350;
+    font-size: 0.83em;
+}
+
+.stphone-scr--weibo .sx-cc {
+    margin-top: 0.1em;
+    font-size: 0.9em;
+    line-height: 1.6;
+}
+
+/* 热搜榜 */
+.stphone-scr--hot .sx-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.8em 1.05em 0.65em;
+    border-bottom: 1px solid var(--sx-line);
+    background: linear-gradient(90deg, rgba(255, 130, 0, 0.14), rgba(255, 130, 0, 0));
+}
+
+.stphone-scr--hot .sx-tt {
+    color: var(--sx-strong);
+    font-size: 1.07em;
+    font-weight: 800;
+    letter-spacing: 1px;
+}
+
+.stphone-scr--hot .sx-tt b {
+    color: #ff8200;
+}
+
+.stphone-scr--hot .sx-rt {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    color: var(--sx-sub);
+    font-size: 0.73em;
+}
+
+.stphone-scr--hot .sx-rt i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #ff3b30;
+}
+
+.stphone-scr--hot .sx-row {
+    display: flex;
+    align-items: center;
+    gap: 0.8em;
+    padding: 0.7em 1.05em;
+    border-bottom: 1px solid var(--sx-line);
+}
+
+.stphone-scr--hot .sx-row:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--hot .sx-no {
+    flex: none;
+    width: 1.3em;
+    color: #ff9406;
+    font-style: italic;
+    font-weight: 800;
+    text-align: center;
+}
+
+.stphone-scr--hot .sx-n1 {
+    color: #fe2d46;
+}
+
+.stphone-scr--hot .sx-n2 {
+    color: #ff6600;
+}
+
+.stphone-scr--hot .sx-n3 {
+    color: #faa90e;
+}
+
+.stphone-scr--hot .sx-nx {
+    color: var(--sx-sub);
+    font-weight: 600;
+}
+
+.stphone-scr--hot .sx-kw {
+    flex: 1;
+    color: var(--sx-strong);
+    font-size: 0.97em;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.stphone-scr--hot .sx-tag {
+    flex: none;
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: #ffffff;
+    font-size: 0.73em;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+/* 朋友圈（旧格式 <moments>，只读） */
+.stphone-scr--moments .sx-bar {
+    padding: 0.65em 0.95em;
+    border-bottom: 1px solid var(--sx-line);
+    color: var(--sx-strong);
+    font-size: 0.87em;
+    font-weight: 600;
+    letter-spacing: 1px;
+}
+
+.stphone-scr--moments .sx-post {
+    display: flex;
+    gap: 0.7em;
+    padding: 0.95em 0.95em 0.8em;
+}
+
+.stphone-scr--moments .stphone-avatar {
+    width: 2.8em;
+    height: 2.8em;
+    border-radius: 6px;
+}
+
+.stphone-scr--moments .sx-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.stphone-scr--moments .sx-nm {
+    color: var(--sx-name);
+    font-weight: 600;
+}
+
+.stphone-scr--moments .sx-tx {
+    margin-top: 0.25em;
+    line-height: 1.6;
+}
+
+.stphone-scr--moments .sx-tp {
+    color: var(--sx-name);
+}
+
+.stphone-scr--moments .sx-pics {
+    max-width: 18em;
+    margin-top: 0.5em;
+}
+
+.stphone-scr--moments .sx-pics--two {
+    max-width: 12em;
+}
+
+.stphone-scr--moments .sx-pics--one {
+    max-width: 14em;
+}
+
+.stphone-scr--moments .sx-ft {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 0.5em;
+}
+
+.stphone-scr--moments .sx-tm {
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--moments .sx-dots {
+    padding: 0 0.5em;
+    border-radius: 4px;
+    background: var(--sx-soft);
+    color: var(--sx-name);
+    font-size: 0.87em;
+    font-weight: 900;
+    letter-spacing: 1px;
+    line-height: 1.4;
+}
+
+.stphone-scr--moments .sx-box {
+    margin-top: 0.5em;
+    border-radius: 4px;
+    background: var(--sx-soft);
+    font-size: 0.9em;
+    line-height: 1.6;
+}
+
+.stphone-scr--moments .sx-lk {
+    padding: 0.3em 0.6em;
+    border-bottom: 1px solid var(--sx-line);
+    color: var(--sx-name);
+    font-weight: 600;
+}
+
+.stphone-scr--moments .sx-lk:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--moments .sx-cm {
+    padding: 0.3em 0.6em 0.4em;
+}
+
+.stphone-scr--moments .sx-cm div {
+    margin: 1px 0;
+    overflow-wrap: anywhere;
+}
+
+.stphone-scr--moments .sx-cm b {
+    color: var(--sx-name);
+    font-weight: 600;
+}
+
+/* 短信 */
+.stphone-scr--sms .sx-bar {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0.8em 0.95em 0.65em;
+    border-bottom: 1px solid var(--sx-line);
+    background: var(--sx-soft);
+}
+
+.stphone-scr--sms .sx-back {
+    position: absolute;
+    top: 0.55em;
+    left: 0.6em;
+    color: #0a84ff;
+    font-size: 1.5em;
+    line-height: 1;
+}
+
+.stphone-scr--sms .sx-num {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.6em;
+    height: 2.6em;
+    border-radius: 50%;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.stphone-scr--sms .sx-who {
+    margin-top: 0.35em;
+    color: var(--sx-strong);
+    font-size: 0.83em;
+}
+
+.stphone-scr--sms .sx-kind {
+    color: var(--sx-sub);
+    font-size: 0.7em;
+}
+
+.stphone-scr--sms .sx-body {
+    padding: 0.5em 0.8em 0.95em;
+}
+
+.stphone-scr--sms .sx-tm {
+    margin: 0.8em 0 0.4em;
+    color: var(--sx-sub);
+    font-size: 0.73em;
+    text-align: center;
+}
+
+.stphone-scr--sms .sx-row {
+    display: flex;
+    margin: 3px 0;
+}
+
+.stphone-scr--sms .sx-out {
+    justify-content: flex-end;
+}
+
+.stphone-scr--sms .sx-bb {
+    max-width: 74%;
+    padding: 0.5em 0.8em;
+    border-radius: 18px;
+    background: var(--sx-bubble);
+    color: var(--sx-strong);
+    line-height: 1.45;
+}
+
+.stphone-scr--sms .sx-out .sx-bb {
+    background: #0a84ff;
+    color: #ffffff;
+}
+
+.stphone-scr--sms .sx-in + .sx-out,
+.stphone-scr--sms .sx-out + .sx-in {
+    margin-top: 0.5em;
+}
+
+.stphone-scr--sms .sx-tp {
+    color: inherit;
+    text-decoration: underline;
+}
+
+.stphone-scr--sms .sx-foot {
+    margin: 2px 4px 0;
+    color: var(--sx-sub);
+    font-size: 0.7em;
+    text-align: right;
+}
+
+/* 小红书 */
+.stphone-scr--xhs .sx-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6em;
+    padding: 0.65em 0.95em;
+}
+
+.stphone-scr--xhs .sx-au {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    min-width: 0;
+}
+
+.stphone-scr--xhs .sx-au .stphone-avatar {
+    width: 2.5em;
+    height: 2.5em;
+    font-size: 0.85em;
+}
+
+.stphone-scr--xhs .sx-nm {
+    overflow: hidden;
+    font-size: 0.93em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stphone-scr--xhs .sx-fo {
+    flex: none;
+    padding: 0.15em 0.8em;
+    border: 1px solid #ff2442;
+    border-radius: 999px;
+    color: #ff2442;
+    font-size: 0.8em;
+    font-weight: 600;
+}
+
+.stphone-scr--xhs .sx-cover {
+    position: relative;
+}
+
+.stphone-scr--xhs .sx-strip {
+    display: flex;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+.stphone-scr--xhs .sx-strip::-webkit-scrollbar {
+    display: none;
+}
+
+.stphone .stphone-scr--xhs .sx-strip .stphone-photo {
+    flex: 0 0 100%;
+    aspect-ratio: 3/4;
+    max-height: 28em;
+    border-radius: 0;
+    scroll-snap-align: start;
+}
+
+.stphone .stphone-scr--xhs .sx-strip .stphone-photo--empty {
+    padding: 0.95em;
+    background: linear-gradient(160deg, #ffd3dc, #ff8fa3 55%, #c9184a);
+    font-size: 0.87em;
+}
+
+.stphone-scr--xhs .sx-count {
+    position: absolute;
+    top: 0.6em;
+    right: 0.6em;
+    padding: 0.1em 0.6em;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.4);
+    color: #ffffff;
+    font-size: 0.73em;
+    pointer-events: none;
+}
+
+.stphone-scr--xhs .sx-tt {
+    padding: 0.8em 0.95em 0.25em;
+    color: var(--sx-strong);
+    font-size: 1.13em;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+.stphone-scr--xhs .sx-tx {
+    padding: 0.15em 0.95em 0.4em;
+    line-height: 1.75;
+}
+
+.stphone-scr--xhs .sx-tm {
+    padding: 0.15em 0.95em 0.8em;
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--xhs .sx-act {
+    display: flex;
+    justify-content: flex-end;
+    gap: 1.2em;
+    padding: 0.65em 1.05em;
+    border-top: 1px solid var(--sx-line);
+    font-size: 0.87em;
+}
+
+.stphone-scr--xhs .sx-act > span {
+    display: flex;
+    align-items: center;
+    gap: 0.25em;
+}
+
+.stphone-scr--xhs .sx-cmts {
+    padding: 0.25em 0.95em 0.65em;
+    border-top: 1px solid var(--sx-line);
+}
+
+.stphone-scr--xhs .sx-ch {
+    padding: 0.5em 0 0.15em;
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+.stphone-scr--xhs .sx-c {
+    display: flex;
+    gap: 0.6em;
+    padding: 0.5em 0;
+}
+
+.stphone-scr--xhs .sx-cn {
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+.stphone-scr--xhs .sx-cn b {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(255, 36, 66, 0.12);
+    color: #ff2442;
+    font-size: 0.8em;
+    font-weight: 400;
+}
+
+.stphone-scr--xhs .sx-cc {
+    margin-top: 0.1em;
+    font-size: 0.93em;
+    line-height: 1.55;
+}
+
+/* 论坛 */
+.stphone .stphone-scr--forum {
+    background: var(--sx-page);
+}
+
+.stphone-scr--forum .sx-bd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6em;
+    padding: 0.6em 0.95em;
+    background: #3d5a80;
+    color: #ffffff;
+    font-size: 0.83em;
+    letter-spacing: 1px;
+}
+
+.stphone-scr--forum .sx-bd b {
+    font-weight: 700;
+}
+
+.stphone-scr--forum .sx-bd span {
+    flex: none;
+    font-size: 0.92em;
+    letter-spacing: 0;
+    opacity: 0.8;
+}
+
+.stphone-scr--forum .sx-op {
+    padding: 0.95em 0.95em 0.8em;
+    border-bottom: 1px solid var(--sx-line);
+    background: var(--sx-bg);
+}
+
+.stphone-scr--forum .sx-tt {
+    margin-bottom: 0.65em;
+    color: var(--sx-strong);
+    font-size: 1.13em;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+.stphone-scr--forum .sx-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    margin-bottom: 0.5em;
+}
+
+.stphone-scr--forum .sx-meta .stphone-avatar {
+    width: 2.4em;
+    height: 2.4em;
+    font-size: 0.8em;
+}
+
+.stphone-scr--forum .sx-nm {
+    color: var(--sx-link);
+    font-size: 0.87em;
+    font-weight: 600;
+}
+
+.stphone .stphone-scr--forum .sx-lz {
+    margin-left: 5px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: #e76f51;
+    color: #ffffff;
+    font-size: 0.82em;
+    font-weight: 600;
+}
+
+.stphone-scr--forum .sx-tm {
+    color: var(--sx-sub);
+    font-size: 0.73em;
+}
+
+.stphone-scr--forum .sx-fl {
+    margin-left: auto;
+    color: var(--sx-sub);
+    font-size: 0.73em;
+}
+
+.stphone-scr--forum .sx-tx {
+    line-height: 1.75;
+}
+
+.stphone .stphone-scr--forum .sx-op .stphone-photo {
+    margin-top: 0.65em;
+}
+
+.stphone .stphone-scr--forum .sx-op .stphone-photo--empty {
+    aspect-ratio: 16/9;
+    background: linear-gradient(135deg, #9db4d6, #e3b5c8);
+}
+
+.stphone .stphone-scr--forum .sx-op .stphone-photo img {
+    height: auto;
+    max-height: 22em;
+}
+
+.stphone-scr--forum .sx-r {
+    margin-top: 6px;
+    padding: 0.75em 0.95em;
+    background: var(--sx-bg);
+}
+
+.stphone-scr--forum .sx-r .sx-tx {
+    font-size: 0.93em;
+    line-height: 1.65;
+}
+
+.stphone-scr--forum .sx-q {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--sx-soft);
+    color: var(--sx-sub);
+    font-size: 0.82em;
+}
+
+.stphone-scr--forum .sx-end {
+    padding: 0.65em 0 0.8em;
+    color: var(--sx-sub);
+    font-size: 0.77em;
+    text-align: center;
+}
+
+/* 锁屏通知 */
+.stphone .stphone-scr--lock {
+    padding: 1.4em 0.9em 1.15em;
+    background: linear-gradient(170deg, #1e2a4a 0%, #3b3b6d 45%, #7a5a8c 80%, #b9789a 100%);
+    color: #ffffff;
+}
+
+.stphone-scr--lock .sx-lk {
+    font-size: 0.87em;
+    opacity: 0.85;
+    text-align: center;
+}
+
+.stphone-scr--lock .sx-dt {
+    margin-top: 0.6em;
+    font-size: 0.93em;
+    letter-spacing: 1px;
+    opacity: 0.9;
+    text-align: center;
+}
+
+.stphone-scr--lock .sx-clk {
+    margin: 0.03em 0 0.28em;
+    font-size: 4.2em;
+    font-weight: 300;
+    letter-spacing: 1px;
+    line-height: 1.05;
+    text-align: center;
+}
+
+.stphone-scr--lock .sx-n {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65em;
+    margin: 0.45em 0;
+    padding: 0.65em 0.8em;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.stphone-scr--lock .sx-ic {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2.4em;
+    height: 2.4em;
+    border-radius: 8px;
+    color: #ffffff;
+    font-size: 0.93em;
+    font-weight: 800;
+}
+
+.stphone-scr--lock .sx-mn {
+    flex: 1;
+    min-width: 0;
+}
+
+.stphone-scr--lock .sx-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.6em;
+    font-size: 0.77em;
+    opacity: 0.75;
+}
+
+.stphone-scr--lock .sx-ti {
+    margin-top: 1px;
+    font-size: 0.93em;
+    font-weight: 600;
+}
+
+.stphone-scr--lock .sx-co {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.9em;
+    line-height: 1.45;
+    opacity: 0.95;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.stphone-scr--lock .sx-more {
+    margin-top: 0.4em;
+    font-size: 0.8em;
+    opacity: 0.7;
+    text-align: center;
+}
+
+.stphone-scr--lock .sx-tp {
+    color: #ffffff;
+    font-weight: 600;
+}
+
+/* 抖音 */
+.stphone .stphone-scr--douyin {
+    background: #161823;
+    color: #ffffff;
+}
+
+.stphone-scr--douyin .sx-vid {
+    position: relative;
+    width: 100%;
+    max-height: 34em;
+    overflow: hidden;
+    aspect-ratio: 9/13;
+    background: linear-gradient(180deg, #2b2d42 0%, #3d3b5c 40%, #6b4f7a 75%, #1a1b26 100%);
+}
+
+.stphone-scr--douyin .sx-vid::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 45%;
+    background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.55));
+    content: "";
+    pointer-events: none;
+}
+
+.stphone .stphone-scr--douyin .sx-vid > .stphone-photo {
+    position: absolute;
+    inset: 0;
+    border-radius: 0;
+}
+
+.stphone .stphone-scr--douyin .sx-vid > .stphone-photo--empty {
+    align-items: center;
+    justify-content: center;
+    padding: 0 4em 7em 1.4em;
+    background: none;
+    color: rgba(255, 255, 255, 0.75);
+    text-align: center;
+}
+
+.stphone-scr--douyin .sx-play {
+    position: absolute;
+    top: 28%;
+    left: 50%;
+    width: 0;
+    height: 0;
+    border-top: 16px solid transparent;
+    border-bottom: 16px solid transparent;
+    border-left: 26px solid rgba(255, 255, 255, 0.35);
+    transform: translateX(-50%);
+}
+
+.stphone-scr--douyin .sx-side {
+    position: absolute;
+    right: 0.65em;
+    bottom: 5.2em;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1em;
+    font-size: 0.77em;
+    pointer-events: none;
+}
+
+.stphone-scr--douyin .sx-face {
+    position: relative;
+    margin-bottom: 0.5em;
+}
+
+.stphone-scr--douyin .sx-face .stphone-avatar {
+    box-sizing: border-box;
+    width: 3.5em;
+    height: 3.5em;
+    border: 2px solid #ffffff;
+}
+
+.stphone-scr--douyin .sx-face::after {
+    position: absolute;
+    bottom: -9px;
+    left: 50%;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fe2c55;
+    color: #ffffff;
+    font-size: 14px;
+    line-height: 17px;
+    text-align: center;
+    content: "+";
+    transform: translateX(-50%);
+}
+
+.stphone-scr--douyin .sx-i {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.stphone .stphone-scr--douyin .sx-i svg {
+    width: 2.5em;
+    height: 2.5em;
+    fill: #ffffff;
+    stroke: none;
+    opacity: 0.95;
+}
+
+.stphone .stphone-scr--douyin .sx-like svg {
+    fill: #fe2c55;
+}
+
+.stphone-scr--douyin .sx-cap {
+    position: absolute;
+    right: 4.6em;
+    bottom: 0.9em;
+    left: 0.8em;
+    z-index: 1;
+    pointer-events: none;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+
+.stphone-scr--douyin .sx-cap .sx-nm {
+    margin-bottom: 0.3em;
+    font-weight: 700;
+}
+
+.stphone-scr--douyin .sx-cap .sx-tx {
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.stphone-scr--douyin .sx-cap .sx-tp {
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.stphone-scr--douyin .sx-mu {
+    margin-top: 0.4em;
+    overflow: hidden;
+    font-size: 0.8em;
+    opacity: 0.85;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stphone-scr--douyin .sx-cm {
+    position: relative;
+    z-index: 2;
+    margin-top: -10px;
+    padding: 0.8em 0.95em 0.4em;
+    border-radius: 14px 14px 0 0;
+    background: var(--sx-bg);
+    color: var(--sx-text);
+}
+
+.stphone-scr--douyin .sx-ch {
+    margin-bottom: 0.4em;
+    color: var(--sx-sub);
+    font-size: 0.83em;
+    text-align: center;
+}
+
+.stphone-scr--douyin .sx-c {
+    display: flex;
+    gap: 0.65em;
+    padding: 0.6em 0;
+}
+
+.stphone-scr--douyin .sx-cn {
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+.stphone-scr--douyin .sx-cn b {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(254, 44, 85, 0.12);
+    color: #fe2c55;
+    font-size: 0.8em;
+    font-weight: 400;
+}
+
+.stphone-scr--douyin .sx-cc {
+    margin-top: 0.1em;
+    font-size: 0.93em;
+    line-height: 1.5;
+}
+
+.stphone-scr--douyin .sx-cl {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding-top: 0.25em;
+    color: var(--sx-sub);
+    font-size: 0.73em;
+}
+
+.stphone .stphone-scr--douyin .sx-cl svg {
+    width: 1.45em;
+    height: 1.45em;
+}
+
+/* 邮件 */
+.stphone-scr--mail .sx-tb {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6em;
+    padding: 0.65em 0.95em;
+    border-bottom: 1px solid var(--sx-line);
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--mail .sx-tb b {
+    color: #1a73e8;
+    font-weight: 600;
+}
+
+.stphone-scr--mail .sx-sj {
+    padding: 0.8em 1.05em 0.45em;
+    color: var(--sx-strong);
+    font-size: 1.2em;
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.stphone-scr--mail .sx-hd {
+    display: flex;
+    gap: 0.65em;
+    padding: 0.25em 1.05em 0.8em;
+    border-bottom: 1px solid var(--sx-line);
+}
+
+.stphone-scr--mail .sx-fr {
+    color: var(--sx-strong);
+    font-size: 0.93em;
+    font-weight: 600;
+}
+
+.stphone-scr--mail .sx-to {
+    margin-top: 2px;
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--mail .sx-bd {
+    padding: 0.95em 1.05em 0.4em;
+    font-size: 0.97em;
+    line-height: 1.8;
+}
+
+.stphone-scr--mail .sx-p {
+    margin: 0 0 0.65em;
+}
+
+.stphone-scr--mail .sx-tp {
+    color: #1a73e8;
+}
+
+.stphone-scr--mail .sx-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5em;
+    padding: 0.25em 1.05em 1.05em;
+}
+
+.stphone-scr--mail .sx-f {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    max-width: 100%;
+    padding: 0.5em 0.65em;
+    border: 1px solid var(--sx-line);
+    border-radius: 10px;
+    font-size: 0.83em;
+}
+
+.stphone .stphone-scr--mail .sx-f i {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 30px;
+    border-radius: 4px;
+    color: #ffffff;
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+}
+
+.stphone-scr--mail .sx-f span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stphone-scr--mail .sx-act {
+    display: flex;
+    gap: 0.65em;
+    padding: 0 1.05em 1.05em;
+}
+
+.stphone-scr--mail .sx-act div {
+    flex: 1;
+    padding: 0.45em 0;
+    border: 1px solid var(--sx-line);
+    border-radius: 999px;
+    font-size: 0.87em;
+    text-align: center;
+}
+
+/* 外卖 */
+.stphone .stphone-scr--takeout {
+    background: var(--sx-page);
+}
+
+.stphone-scr--takeout .sx-top {
+    padding: 1.05em 0.95em 1.7em;
+    background: linear-gradient(180deg, #ffd23f, #ffe48a 70%, var(--sx-page));
+    color: #222222;
+}
+
+.stphone-scr--takeout .sx-st {
+    font-size: 1.2em;
+    font-weight: 800;
+}
+
+.stphone-scr--takeout .sx-sub {
+    margin-top: 0.25em;
+    color: #5c4a00;
+    font-size: 0.83em;
+}
+
+.stphone-scr--takeout .sx-rider {
+    display: flex;
+    align-items: center;
+    gap: 0.65em;
+    margin-top: 0.8em;
+    padding: 0.65em 0.8em;
+    border-radius: 12px;
+    background: var(--sx-bg);
+    color: var(--sx-text);
+}
+
+.stphone .stphone-scr--takeout .sx-rider i {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #ffd23f;
+    font-size: 16px;
+}
+
+.stphone-scr--takeout .sx-rider span {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.9em;
+}
+
+.stphone-scr--takeout .sx-rider b {
+    flex: none;
+    padding: 0.15em 0.65em;
+    border: 1px solid var(--sx-line);
+    border-radius: 999px;
+    font-size: 0.8em;
+    font-weight: 600;
+}
+
+.stphone-scr--takeout .sx-card {
+    position: relative;
+    margin: -0.9em 0.65em 0.65em;
+    padding: 0.8em 0.95em;
+    border-radius: 12px;
+    background: var(--sx-bg);
+}
+
+.stphone-scr--takeout .sx-shop {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 0.4em;
+    padding-bottom: 0.65em;
+    border-bottom: 1px solid var(--sx-line);
+    color: var(--sx-strong);
+    font-weight: 700;
+}
+
+.stphone-scr--takeout .sx-shop span {
+    color: var(--sx-sub);
+    font-size: 0.8em;
+    font-weight: 400;
+}
+
+.stphone-scr--takeout .sx-it {
+    display: flex;
+    align-items: center;
+    gap: 0.65em;
+    padding: 0.45em 0;
+    font-size: 0.93em;
+}
+
+.stphone-scr--takeout .sx-ph {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+}
+
+.stphone-scr--takeout .sx-name {
+    flex: 1;
+    min-width: 0;
+}
+
+.stphone-scr--takeout .sx-q {
+    margin-top: 2px;
+    color: var(--sx-sub);
+    font-size: 0.85em;
+}
+
+.stphone-scr--takeout .sx-p {
+    flex: none;
+    font-weight: 600;
+}
+
+.stphone-scr--takeout .sx-note {
+    margin-top: 0.5em;
+    padding: 0.6em 0.65em;
+    border-radius: 8px;
+    background: rgba(255, 200, 40, 0.16);
+    font-size: 0.87em;
+    line-height: 1.55;
+}
+
+.stphone .stphone-scr--takeout .sx-note b {
+    margin-right: 4px;
+    color: #b07d00;
+    font-weight: 600;
+}
+
+.stphone-scr--takeout .sx-tot {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 0.4em;
+    margin-top: 0.5em;
+    padding-top: 0.65em;
+    border-top: 1px solid var(--sx-line);
+    color: var(--sx-sub);
+    font-size: 0.87em;
+}
+
+.stphone .stphone-scr--takeout .sx-tot b {
+    color: var(--sx-strong);
+    font-size: 1.45em;
+}
+
+.stphone-scr--takeout .sx-addr {
+    margin-top: 0.5em;
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+/* 豆瓣小组 */
+.stphone-scr--douban .sx-gp {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    padding: 0.65em 0.95em;
+    border-bottom: 1px solid rgba(66, 189, 86, 0.22);
+    background: rgba(66, 189, 86, 0.1);
+}
+
+.stphone .stphone-scr--douban .sx-gp i {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: #42bd56;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.stphone .stphone-scr--douban .sx-gp b {
+    color: #3a9d4b;
+    font-size: 0.87em;
+    font-weight: 600;
+}
+
+.stphone-scr--douban .sx-gp span {
+    flex: none;
+    margin-left: auto;
+    padding: 1px 8px;
+    border: 1px solid #42bd56;
+    border-radius: 4px;
+    color: #42bd56;
+    font-size: 0.77em;
+}
+
+.stphone-scr--douban .sx-tt {
+    padding: 0.95em 1.05em 0.5em;
+    color: var(--sx-strong);
+    font-size: 1.17em;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+.stphone-scr--douban .sx-meta {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    padding: 0 1.05em 0.65em;
+}
+
+.stphone-scr--douban .stphone-avatar {
+    width: 2.4em;
+    height: 2.4em;
+    border-radius: 4px;
+    font-size: 0.8em;
+}
+
+.stphone-scr--douban .sx-nm {
+    color: var(--sx-link);
+    font-size: 0.87em;
+}
+
+.stphone-scr--douban .sx-tm {
+    color: var(--sx-sub);
+    font-size: 0.77em;
+}
+
+.stphone-scr--douban .sx-tx {
+    padding: 0 1.05em 0.95em;
+    line-height: 1.85;
+}
+
+.stphone-scr--douban .sx-rh {
+    padding: 0.5em 1.05em;
+    border-top: 1px solid var(--sx-line);
+    border-bottom: 1px solid var(--sx-line);
+    background: var(--sx-soft);
+    color: var(--sx-sub);
+    font-size: 0.83em;
+}
+
+.stphone-scr--douban .sx-r {
+    display: flex;
+    gap: 0.65em;
+    padding: 0.8em 1.05em;
+    border-bottom: 1px solid var(--sx-line);
+}
+
+.stphone-scr--douban .sx-r:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--douban .sx-rb {
+    flex: 1;
+    min-width: 0;
+}
+
+.stphone-scr--douban .sx-rn {
+    color: var(--sx-link);
+    font-size: 0.83em;
+}
+
+.stphone .stphone-scr--douban .sx-rn b {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: #42bd56;
+    color: #ffffff;
+    font-size: 0.8em;
+    font-weight: 400;
+}
+
+.stphone-scr--douban .sx-qt {
+    margin-top: 0.4em;
+    padding: 0.4em 0.6em;
+    border-left: 3px solid var(--sx-line);
+    background: var(--sx-soft);
+    color: var(--sx-sub);
+    font-size: 0.83em;
+    line-height: 1.55;
+}
+
+.stphone-scr--douban .sx-rc {
+    margin-top: 0.3em;
+    font-size: 0.93em;
+    line-height: 1.65;
+}
+
+.stphone-scr--douban .sx-rf {
+    display: flex;
+    gap: 0.95em;
+    margin-top: 0.3em;
+    color: var(--sx-sub);
+    font-size: 0.73em;
+}
+
+/* 支付宝 */
+.stphone-scr--alipay .sx-bar {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.6em;
+    padding: 0.65em 0.95em;
+    background: #1677ff;
+    color: #ffffff;
+    font-size: 0.87em;
+    font-weight: 600;
+    letter-spacing: 1px;
+}
+
+.stphone-scr--alipay .sx-bar span {
+    font-weight: 400;
+    letter-spacing: 0;
+    opacity: 0.85;
+}
+
+.stphone-scr--alipay .sx-ok {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 1.45em 1.05em 0.95em;
+}
+
+.stphone .stphone-scr--alipay .sx-ok i {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: #1677ff;
+    color: #ffffff;
+    font-size: 28px;
+    line-height: 1;
+}
+
+.stphone .stphone-scr--alipay .sx-ok i.sx-in {
+    background: #ff8a00;
+}
+
+.stphone-scr--alipay .sx-ty {
+    margin-top: 0.65em;
+}
+
+.stphone-scr--alipay .sx-am {
+    margin-top: 0.15em;
+    color: var(--sx-strong);
+    font-size: 2.25em;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+.stphone-scr--alipay .sx-rows {
+    padding: 0.25em 1.05em 0.5em;
+    border-top: 1px solid var(--sx-line);
+}
+
+.stphone-scr--alipay .sx-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 1.05em;
+    padding: 0.6em 0;
+    border-bottom: 1px solid var(--sx-line);
+    font-size: 0.9em;
+}
+
+.stphone-scr--alipay .sx-row:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--alipay .sx-row span:first-child {
+    flex: none;
+    color: var(--sx-sub);
+}
+
+.stphone-scr--alipay .sx-row span:last-child {
+    overflow-wrap: anywhere;
+    text-align: right;
+}
+
+.stphone-scr--alipay .sx-btn {
+    margin: 0.4em 1.05em 1.05em;
+    padding: 0.65em 0;
+    border-radius: 999px;
+    background: #1677ff;
+    color: #ffffff;
+    font-size: 0.97em;
+    text-align: center;
+}
+
+.stphone-scr--alipay .sx-bh {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0.8em 1.05em 0.5em;
+    background: var(--sx-soft);
+}
+
+.stphone .stphone-scr--alipay .sx-bh b {
+    color: var(--sx-strong);
+}
+
+.stphone-scr--alipay .sx-bh span {
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
+.stphone-scr--alipay .sx-b {
+    display: flex;
+    align-items: center;
+    gap: 0.7em;
+    padding: 0.7em 1.05em;
+    border-bottom: 1px solid var(--sx-line);
+}
+
+.stphone-scr--alipay .sx-b:last-child {
+    border-bottom: 0;
+}
+
+.stphone-scr--alipay .sx-bi {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.stphone-scr--alipay .sx-bn {
+    flex: 1;
+    min-width: 0;
+}
+
+.stphone-scr--alipay .sx-bn div {
+    overflow: hidden;
+    font-size: 0.93em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stphone .stphone-scr--alipay .sx-bn small {
+    display: block;
+    color: var(--sx-sub);
+    font-size: 0.77em;
+}
+
+.stphone-scr--alipay .sx-ba {
+    flex: none;
+    color: var(--sx-strong);
+    font-weight: 600;
+}
+
+.stphone-scr--alipay .sx-pos {
+    color: #ff6a00;
+}

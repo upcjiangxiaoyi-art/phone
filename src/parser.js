@@ -1,8 +1,12 @@
 // <phone> 标签的解析与写回。纯函数，不依赖酒馆和 DOM，方便单测。
 
+import { SCREEN_NAMES, SCREEN_TAGS, hasScreenFields, screenKindOfApp, setPicUrl, stripPicUrls } from './screens.js';
+
 export const ME = '我';
 
-const PHONE_RE = /<phone\b([^>]*)>([\s\S]*?)<\/phone\s*>/gi;
+// <phone> 是聊天和朋友圈；<weibo> <hot> 这些是「小手机·十二件套」的屏幕，只能看
+const BLOCK_RE = new RegExp(`<(phone|${SCREEN_TAGS.join('|')})\\b([^>]*)>([\\s\\S]*?)<\\/\\1\\s*>`, 'gi');
+const BLOCK_HINT_RE = new RegExp(`<(?:phone|${SCREEN_TAGS.join('|')})\\b`, 'i');
 const ATTR_RE = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'>]+))/g;
 const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】]\s*([^:：]{1,24}?)\s*[:：]\s*(.*)$/;
 const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
@@ -97,29 +101,48 @@ export function isFeedApp(app, contact = '') {
 }
 
 export function isFeedBlock(block) {
-    return !!block && isFeedApp(block.app, block.contact);
+    return !!block && !block.screen && isFeedApp(block.app, block.contact);
+}
+
+/** 正文里可能有手机块（只是快速看一眼有没有标签，不保证闭合）。 */
+export function mayHaveBlocks(text) {
+    return typeof text === 'string' && BLOCK_HINT_RE.test(text);
 }
 
 /**
- * 找出正文里所有闭合的 <phone> 块。没闭合的（比如还在流式输出）不算。
+ * 找出正文里所有闭合的手机块：<phone>，还有 <weibo> <hot> 这些屏幕。没闭合的（比如还在流式输出）不算。
+ * 屏幕块的 screen 是屏幕种类（weibo、hot……），聊天和朋友圈的 screen 是空串。
  */
 export function findPhoneBlocks(text) {
     const blocks = [];
-    for (const m of String(text ?? '').matchAll(PHONE_RE)) {
+    for (const m of String(text ?? '').matchAll(BLOCK_RE)) {
+        const tag = m[1].toLowerCase();
         const openEnd = m.index + m[0].indexOf('>') + 1;
-        const attrs = parseAttrs(m[1]);
+        const attrs = parseAttrs(m[2]);
+        const contact = attrs.contact || '';
+        let screen = '';
+        if (tag === 'phone') {
+            // <phone app="微博"> 里写的是 [ID|…] 这种字段：也当屏幕画
+            const kind = contact ? '' : screenKindOfApp(attrs.app);
+            if (kind && hasScreenFields(kind, m[3])) screen = kind;
+        } else {
+            // <mail>、<lock> 这种名字别的预设也可能用，里面不是字段就不管它
+            if (!hasScreenFields(tag, m[3])) continue;
+            screen = tag;
+        }
         blocks.push({
             index: blocks.length,
             start: m.index,
             end: m.index + m[0].length,
             bodyStart: openEnd,
-            bodyEnd: openEnd + m[2].length,
-            body: m[2],
-            app: attrs.app || '手机',
-            owner: attrs.owner || '',
-            contact: attrs.contact || '',
+            bodyEnd: openEnd + m[3].length,
+            body: m[3],
+            app: tag === 'phone' ? attrs.app || '手机' : SCREEN_NAMES[tag],
+            owner: tag === 'phone' ? attrs.owner || '' : '',
+            contact: tag === 'phone' ? contact : '',
             // 群聊的成员名单：members="甲、乙、丙"。有名单就算群聊
-            members: splitMembers(attrs.members || attrs.member || attrs.group),
+            members: tag === 'phone' ? splitMembers(attrs.members || attrs.member || attrs.group) : [],
+            screen,
             attrs,
         });
     }
@@ -171,7 +194,7 @@ export function isLocalImageUrl(url) {
 
 /** 给模型看的文本里不带图片地址，省 token 也免得它学着编链接。 */
 export function stripImageUrls(text) {
-    return String(text ?? '').replace(IMAGE_URL_RE, '$1');
+    return stripPicUrls(String(text ?? '').replace(IMAGE_URL_RE, '$1'));
 }
 
 /** "520"、"¥520.5"、"520元" -> "520.00"；不是数字返回空串。 */
@@ -309,6 +332,12 @@ export function setImageUrl(text, blockIndex, desc, url) {
     const blocks = findPhoneBlocks(src);
     const order = [blocks[blockIndex], ...blocks.filter((b) => b.index !== blockIndex)].filter(Boolean);
     for (const block of order) {
+        if (block.screen) {
+            // 屏幕的配图：[Pic|描述]
+            const body = setPicUrl(block.screen, block.body, desc, url, isLocalImageUrl);
+            if (body !== null) return src.slice(0, block.bodyStart) + body + src.slice(block.bodyEnd);
+            continue;
+        }
         const rows = block.body.split('\n');
         const at = rows.findIndex((row) => {
             const line = parseLine(row);
@@ -321,6 +350,7 @@ export function setImageUrl(text, blockIndex, desc, url) {
     }
     // 不是整条消息的图片（朋友圈的配图单独一行、没有发送者）：直接按记号找
     for (const block of order) {
+        if (block.screen) continue;
         const hit = findImages(block.body).find((t) => t.desc === desc && !isLocalImageUrl(t.url));
         if (hit) return src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url) + src.slice(block.bodyStart + hit.end);
     }
@@ -441,7 +471,7 @@ export function stripWrappers(raw) {
     let s = String(raw ?? '');
     s = s.replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     s = s.replace(/^[\s\S]*<\/(think|thinking|reasoning)\s*>/i, '');
-    const inner = findPhoneBlocks(s);
+    const inner = findPhoneBlocks(s).filter((b) => !b.screen);
     if (inner.length) s = inner.map((b) => b.body).join('\n');
     s = s.replace(/<\/?phone\b[^>]*>?/gi, '');
     s = s.replace(/^\s*```[\w-]*\s*$/gm, '');
@@ -585,6 +615,7 @@ export function recentPhoneTime(texts) {
     for (let i = texts.length - 1; i >= 0; i--) {
         const blocks = findPhoneBlocks(texts[i]);
         for (let j = blocks.length - 1; j >= 0; j--) {
+            if (blocks[j].screen) continue;
             const time = lastTime(parseLines(blocks[j].body));
             if (time) return time;
         }

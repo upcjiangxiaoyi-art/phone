@@ -1,7 +1,9 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
 import { parseFeed } from './feed.js';
-import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
+import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
+import { parseScreen } from './screens.js';
+import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
@@ -94,8 +96,8 @@ function imageBubble(line, { st, pool, canGenerate }) {
     // 图片文件没了（或者地址是 AI 自己编的）就退回描述卡片
     img.onerror = card;
     img.onload = () => {
-        // 聊天里图片加载出来要跟着滚到底；朋友圈是从上往下看的，不动
-        const body = box.closest('.stphone:not(.stphone--feed) .stphone-body');
+        // 聊天里图片加载出来要跟着滚到底；朋友圈和屏幕是从上往下看的，不动
+        const body = box.closest('.stphone:not(.stphone--feed):not(.stphone--screen) .stphone-body');
         if (body && body.scrollHeight - body.scrollTop - body.clientHeight < img.clientHeight + 80) scrollToEnd(body);
     };
     box.append(img);
@@ -259,6 +261,10 @@ function typingRow() {
 
 /** 重画消息区和状态，输入框不动（不丢焦点）。 */
 function paintPanel(root, mesId, message, block) {
+    if (root.classList.contains('stphone--screen')) {
+        paintScreen(root, message, block);
+        return;
+    }
     if (root.classList.contains('stphone--feed')) {
         paintFeed(root, mesId, message, block);
         return;
@@ -832,7 +838,49 @@ function buildFeedPanel(mesId, message, block) {
     return root;
 }
 
+// ───────── 屏幕（微博、热搜榜、论坛……只能看） ─────────
+
+function paintScreen(root, message, block) {
+    const ctx = getContext();
+    const st = blockState(message, block.index);
+    const body = root.querySelector('.stphone-body');
+    // 已经加载过的图片和头像留着复用，重画时不闪
+    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
+    const faces = new Map();
+    for (const img of body.querySelectorAll('.stphone-avatar img')) {
+        const key = img.getAttribute('src');
+        if (faces.has(key)) faces.get(key).push(img);
+        else faces.set(key, [img]);
+    }
+    const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
+    const top = body.scrollTop;
+    body.replaceChildren(...renderScreen(block.screen, parseScreen(block.screen, block.body), {
+        photo: (image) => imageBubble({ image }, images),
+        avatar: (name) => avatarNode(name || '?', !!name && name === ctx.name1, faces),
+    }));
+    body.scrollTop = top;
+}
+
+function buildScreenPanel(mesId, message, block) {
+    const root = el('div', 'stphone stphone--screen');
+    root.dataset.app = block.app;
+    root.dataset.block = String(block.index);
+    root.dataset.screen = block.screen;
+    root.append(el('div', `stphone-body stphone-scr stphone-scr--${block.screen}`));
+    root.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!(e.target instanceof Element)) return;
+        const card = e.target.closest('.stphone-photo[data-img-desc]');
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        const img = e.target.closest('.stphone-photo img');
+        if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
+    });
+    paintScreen(root, message, block);
+    return root;
+}
+
 function buildPanel(mesId, message, block) {
+    if (block.screen) return buildScreenPanel(mesId, message, block);
     if (isFeedBlock(block)) return buildFeedPanel(mesId, message, block);
     const ctx = getContext();
     const st = blockState(message, block.index);
@@ -1000,7 +1048,7 @@ export function renderFloor(mesId) {
     if (!message || !textEl) return false;
     if (!getSettings().enabled) return false;
     if (textEl.querySelector('.edit_textarea')) return false;
-    if (typeof message.mes !== 'string' || !/<phone\b/i.test(message.mes)) return false;
+    if (!mayHaveBlocks(message.mes)) return false;
     const blocks = findPhoneBlocks(message.mes);
     if (!blocks.length) return false;
 
@@ -1027,7 +1075,7 @@ export function refreshPanel(message, blockIndex) {
     if (mesId < 0) return;
     const root = mesElement(mesId)?.querySelector(`.stphone[data-block="${blockIndex}"]`);
     const block = findPhoneBlocks(message.mes)[blockIndex];
-    if (!root || !block || isFeedBlock(block) !== root.classList.contains('stphone--feed')) {
+    if (!root || !block || isFeedBlock(block) !== root.classList.contains('stphone--feed') || block.screen !== (root.dataset.screen ?? '')) {
         renderFloor(mesId);
         return;
     }
