@@ -348,6 +348,29 @@ img.stphone-zoom {
     padding: 0.15em 0.7em;
 }
 
+/* 发出去了、对方还没开始回：提示可以接着发 */
+.stphone-waiting {
+    display: flex;
+    gap: 0.6em;
+    align-items: center;
+    align-self: center;
+    color: var(--stphone-sub, inherit);
+    font-size: 0.8em;
+    opacity: 0.75;
+}
+
+.stphone .stphone-reply-now {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 0.15em 0.7em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
 /* 转账 / 红包 / 音乐 / 链接卡片。颜色走变量，皮肤里可以改 --stphone-transfer-bg 等 */
 .stphone {
     --stphone-transfer-bg: #f79c46;

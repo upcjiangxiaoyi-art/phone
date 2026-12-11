@@ -17,7 +17,7 @@ export function blockState(message, blockIndex) {
     let floor = floorStates.get(message);
     if (!floor) floorStates.set(message, (floor = new Map()));
     let st = floor.get(blockIndex);
-    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, preview: [], error: '', images: new Map(), voices: new Map(), target: null, feedPost: -1 }));
+    if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, waiting: null, preview: [], error: '', images: new Map(), voices: new Map(), target: null, feedPost: -1 }));
     return st;
 }
 
@@ -25,11 +25,16 @@ export function blockState(message, blockIndex) {
 export function resetFloorState(message) {
     const floor = floorStates.get(message);
     if (!floor) return;
-    for (const st of floor.values()) st.pending?.abort();
+    for (const st of floor.values()) {
+        st.pending?.abort();
+        // 还在等 user 说完的也不等了
+        clearTimeout(st.waiting?.timer);
+        st.waiting = null;
+    }
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
+let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -293,6 +298,16 @@ function paintPanel(root, mesId, message, block) {
         children.push(preview.frag);
         if (!st.preview.some((l) => l.open)) children.push(typingRow());
     }
+    // 发出去了，对方还没开始回：这会儿接着发就是连发
+    if (st.waiting && !st.pending) {
+        const wait = el('div', 'stphone-waiting');
+        wait.append(el('span', '', '还想说就接着发，停一会儿对方再回'));
+        const go = el('button', 'stphone-reply-now', '发完了');
+        go.type = 'button';
+        go.title = '不等了，现在就让对方回';
+        wait.append(go);
+        children.push(wait);
+    }
     if (st.error && !st.pending) {
         const err = el('div', 'stphone-error');
         err.append(el('span', '', `没收到回复：${st.error}`));
@@ -304,6 +319,7 @@ function paintPanel(root, mesId, message, block) {
     body.replaceChildren(...children);
 
     root.classList.toggle('stphone--busy', !!st.pending);
+    root.classList.toggle('stphone--waiting', !!st.waiting && !st.pending);
     // 群聊标题后面带人数（名单里没写 user 的话把 user 也算上）
     const headcount = block.members.length ? `（${block.members.length + (block.members.some((n) => n === ME || n === ctx.name1) ? 0 : 1)}）` : '';
     root.querySelector('.stphone-title').textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${block.contact || block.app}${headcount}`;
@@ -960,6 +976,7 @@ function buildPanel(mesId, message, block) {
         input.addEventListener('input', () => {
             st.draft = input.value;
             autosize(input);
+            handlers.onTyping(message, block.index);
         });
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && sendOnEnter()) {
@@ -978,6 +995,7 @@ function buildPanel(mesId, message, block) {
         e.stopPropagation();
         if (!(e.target instanceof Element)) return;
         if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
+        if (e.target.closest('.stphone-reply-now')) handlers.onReplyNow(message, block.index);
         const card = e.target.closest('.stphone-photo[data-img-desc]');
         if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
         const img = e.target.closest('.stphone-photo img');

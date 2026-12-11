@@ -17,6 +17,10 @@ import { applySkin, getContext, getSettings, mountSettings } from './src/setting
 
 const LOG = '[互动手机]';
 const controllers = new Set();
+/** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
+const waiters = new Set();
+/** 输入框里还有没发出去的字时，最多再等这么久（从最后一次敲键算起） */
+const TYPING_HOLD_MS = 30000;
 
 function notify(kind, text) {
     globalThis.toastr?.[kind]?.(text, '互动手机');
@@ -210,7 +214,76 @@ async function requestReply(message, blockIndex, earlierSave) {
     }
 }
 
-async function onSend(message, blockIndex, input) {
+/** 发完以后等几秒再让对方回（毫秒）。0 = 发一句回一句。 */
+function replyDelayMs() {
+    const n = Number(getSettings().replyDelay);
+    return (Number.isFinite(n) ? Math.min(Math.max(n, 0), 60) : 5) * 1000;
+}
+
+function cancelWait(st) {
+    if (!st.waiting) return;
+    clearTimeout(st.waiting.timer);
+    st.waiting = null;
+    waiters.delete(st);
+}
+
+/** 不等了，现在就让对方回（时间到了，或者 user 点了「发完了」）。 */
+function replyNow(message, blockIndex) {
+    const st = blockState(message, blockIndex);
+    const waiting = st.waiting;
+    if (!waiting) return;
+    cancelWait(st);
+    const ctx = getContext();
+    // 等的这会儿剧情已经往下走了（发了新楼层）或者这一楼没了：这几条交给主 AI，不再单独回
+    if (ctx.chat.indexOf(message) !== ctx.chat.length - 1) {
+        refreshPanel(message, blockIndex);
+        return;
+    }
+    requestReply(message, blockIndex, waiting.saved);
+}
+
+/**
+ * user 的消息已经写进正文：过几秒再让对方回。这几秒里接着发，就攒在一起回，像对方一次发好几条那样。
+ * 输入框里还有字（正在打下一条）时继续等，停手半分钟才回。
+ */
+function scheduleReply(message, blockIndex, saved) {
+    const st = blockState(message, blockIndex);
+    const delay = replyDelayMs();
+    if (!delay) {
+        cancelWait(st);
+        return requestReply(message, blockIndex, saved);
+    }
+    const fire = () => {
+        const waiting = st.waiting;
+        if (!waiting) return;
+        const idle = Date.now() - waiting.typedAt;
+        if (st.draft.trim() && idle < TYPING_HOLD_MS) {
+            waiting.timer = setTimeout(fire, Math.max(TYPING_HOLD_MS - idle, 500));
+            return;
+        }
+        replyNow(message, blockIndex);
+    };
+    clearTimeout(st.waiting?.timer);
+    st.waiting = { saved, fire, typedAt: st.waiting?.typedAt ?? 0, timer: setTimeout(fire, delay) };
+    waiters.add(st);
+    refreshPanel(message, blockIndex);
+    return undefined;
+}
+
+/** user 在面板的输入框里打字：还在等的话，从头再等。 */
+function onTyping(message, blockIndex) {
+    const waiting = blockState(message, blockIndex).waiting;
+    if (!waiting) return;
+    waiting.typedAt = Date.now();
+    clearTimeout(waiting.timer);
+    waiting.timer = setTimeout(waiting.fire, replyDelayMs());
+}
+
+/**
+ * @param {object} [opts]
+ * @param {boolean} [opts.now] 不等 user 接着发，马上让对方回（从弹窗、命令发出来的）
+ */
+async function onSend(message, blockIndex, input, { now = false } = {}) {
     const ctx = getContext();
     const mesId = ctx.chat.indexOf(message);
     const block = findPhoneBlocks(message.mes)[blockIndex];
@@ -234,7 +307,12 @@ async function onSend(message, blockIndex, input) {
         console.error(LOG, '保存聊天失败', err);
         notify('error', '消息已写进正文，但保存聊天失败');
     });
-    await requestReply(message, blockIndex, saved);
+    if (now) {
+        cancelWait(blockState(message, blockIndex));
+        await requestReply(message, blockIndex, saved);
+    } else {
+        await scheduleReply(message, blockIndex, saved);
+    }
 }
 
 /** user 点了对方发来的转账（收款 / 退还）或红包（拆开）：把结果记在那条卡片上，不另外请求回复。 */
@@ -600,7 +678,7 @@ async function startThread({ to, app, members = [], text, reply, time, narration
     if (live) {
         if (blockState(last, live.index).pending) throw new Error('对方正在回消息，等一下再发');
         if (mode === 'phone') {
-            onSend(last, live.index, text);
+            onSend(last, live.index, text, { now: true });
             return;
         }
         const mine = buildMyLines(text, parseLines(live.body));
@@ -723,6 +801,7 @@ function onStop(message, blockIndex) {
 function abortAll() {
     for (const c of controllers) c.abort();
     controllers.clear();
+    for (const st of [...waiters]) cancelWait(st);
 }
 
 function rerender(mesId) {
@@ -772,8 +851,11 @@ async function init() {
     getSettings();
     applySkin();
     setHandlers({
-        onSend,
+        onSend: (message, blockIndex, input) => onSend(message, blockIndex, input),
+        onTyping,
+        onReplyNow: replyNow,
         onRetry: (message, blockIndex) => {
+            cancelWait(blockState(message, blockIndex));
             if (!isFeedBlock(findPhoneBlocks(message.mes)[blockIndex])) return requestReply(message, blockIndex);
             return requestFeedReply(message, blockIndex, blockState(message, blockIndex).feedPost);
         },

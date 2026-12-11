@@ -57,6 +57,7 @@ export const defaults = Object.freeze({
     imageRule: DEFAULT_IMAGE_RULE,
     cardsEnabled: true, // 回短信的模型可以发语音、定位、转账、红包、音乐、链接，也能收 / 退 user 发的
     voiceShowText: false, // 语音直接显示文字，不用点「转文字」
+    replyDelay: 5, // 在面板里发完消息，等几秒再让对方回；这几秒里接着发就攒在一起回。0 = 发一句回一句
     composeReply: 'phone', // 主动发消息以后：phone 回短信的模型在面板里回 / story 交给主 AI 接着写 / none 不发，放进输入框让 user 接着写
     composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
     momentReply: 'phone', // 发朋友圈以后：phone 好友们直接来点赞评论 / story 交给主 AI 接着写 / none 放进输入框（记住上次选的）
@@ -207,6 +208,9 @@ const HTML = `
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_test"><i class="fa-solid fa-plug"></i><span>测试连接</span></div>
       </div>
+
+      <label>发完等几秒再让对方回<input class="text_pole" type="number" min="0" max="60" step="1" data-k="replyDelay"></label>
+      <small>在手机面板里发消息后，对方不会马上回：这几秒里接着发，几条会攒在一起，对方一次看完再回，像真人连发那样。正在打下一条时会一直等你（停手半分钟才回）；不想等就点面板里的「发完了」。填 0 就是发一句回一句。</small>
 
       <h4>提示词</h4>
       <label>带上最近几楼正文<input class="text_pole" type="number" min="0" max="50" step="1" data-k="recentFloors"></label>
