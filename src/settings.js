@@ -37,7 +37,8 @@ export const defaults = Object.freeze({
     preset: DEFAULT_PRESET,
     skin: 'light',
     imageEnabled: false,
-    autoImage: true, // 主 AI 在正文里写的图片也自动生成（聊天和朋友圈每个 <phone> 第一张，屏幕的配图都出，一楼最多三张）；关掉就是点一下才生成
+    autoImage: true, // 主 AI 在正文里写的图片也自动生成（聊天和朋友圈每个 <phone> 第一张，屏幕的配图都出）；关掉就是点一下才生成
+    autoImageMax: 3, // 一楼最多自动出几张，多出来的留成卡片
     imageSource: 'tavern', // tavern | custom | atelier（画笺）
     imageUrl: '',
     imageKey: '',
@@ -220,6 +221,8 @@ const HTML = `
       <label class="checkbox_label"><input type="checkbox" data-k="imageEnabled"><span>对方可以发图片（需要生图接口）</span></label>
       <div data-when="imageEnabled=true">
         <label class="checkbox_label"><input type="checkbox" data-k="autoImage"><span>主 AI 正文里的图片也自动生成（不勾就是点一下才生成）</span></label>
+        <label data-when="autoImage=true">一楼最多自动出几张<input class="text_pole" type="number" min="1" max="12" step="1" data-k="autoImageMax"></label>
+        <small data-when="autoImage=true">多出来的留成卡片，想看再点。生图便宜就调大（微博九宫格调到 9），按张算钱贵的就调小。</small>
         <label>生图来源
           <select class="text_pole" data-k="imageSource">
             <option value="tavern">酒馆自带的「图像生成」扩展</option>

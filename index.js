@@ -65,8 +65,8 @@ async function requestImage(message, blockIndex, desc) {
 }
 
 // 主 AI 刚写完的一楼里自动出图的上限：聊天和朋友圈每个 <phone> 只出第一张，屏幕（微博、小红书……）的配图都出；
-// 一楼最多这么多张，其余的留成卡片，想看再点
-const AUTO_IMAGES_PER_FLOOR = 3;
+// 一楼最多出几张在设置里调（默认 3），其余的留成卡片，想看再点
+const AUTO_IMAGES_LIMIT = 12;
 const autoTried = new WeakMap();
 
 /**
@@ -81,7 +81,8 @@ function autoImages(mesId) {
     if (!message || message.is_user || message.is_system || mesId !== ctx.chat.length - 1) return;
     let tried = autoTried.get(message);
     if (!tried) autoTried.set(message, (tried = new Set()));
-    let left = AUTO_IMAGES_PER_FLOOR;
+    const max = Math.round(Number(settings.autoImageMax));
+    let left = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
     for (const block of findPhoneBlocks(message.mes)) {
         const all = blockImages(block);
         for (const image of block.screen ? all : all.slice(0, 1)) {
