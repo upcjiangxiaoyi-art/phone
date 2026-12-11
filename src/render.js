@@ -1,7 +1,7 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
 import { parseFeed } from './feed.js';
-import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, replaceBlocks, splitMentions } from './parser.js';
+import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
@@ -34,7 +34,7 @@ export function resetFloorState(message) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
+let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -224,13 +224,67 @@ function textBubble(text, names, userName) {
     return bubble;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null }) {
+/**
+ * 拉黑 / 删除 / 好友申请的系统提示，在手机上显示成什么字。返回 null 的不显示：
+ * 对方拉黑、删除了"我"，手机上是没有提示的，要等自己发消息被拒收才知道。
+ */
+function relationText(rel, contact) {
+    const who = contact || '对方';
+    const said = rel.note ? `："${rel.note}"` : '';
+    if (rel.kind === 'rejected') return '消息已发出，但被对方拒收了。';
+    if (rel.kind === 'notFriend') return `${who}开启了朋友验证，你还不是他（她）朋友。请先发送朋友验证请求，对方验证通过后，才能聊天。`;
+    if (rel.by === 'them') {
+        if (rel.kind === 'request') return `${who}请求添加你为朋友${said}`;
+        if (rel.kind === 'accept') return `${who}通过了你的朋友验证请求，现在可以开始聊天了。`;
+        return null;
+    }
+    if (rel.kind === 'block') return '你已将对方加入黑名单，对方发来的消息将被拒收。';
+    if (rel.kind === 'unblock') return '你已将对方移出黑名单。';
+    if (rel.kind === 'delete') return `你已删除${who}。`;
+    if (rel.kind === 'request') return `你发送了朋友验证${said}，等待对方通过。`;
+    return `你已添加了${who}，现在可以开始聊天了。`;
+}
+
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null, relation = null }) {
     const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
+    let lastRow = null;
+    const relations = lines.map((line) => (line.type === 'note' ? parseRelation(line.text) : null));
+    // 「发送朋友验证」「通过」只挂在最后一条对应的提示上
+    const lastNotFriend = relations.findLastIndex((r) => r?.kind === 'notFriend');
+    const lastAsk = relations.findLastIndex((r) => r?.kind === 'request' && r.by === 'them');
+    const lastMyAsk = relations.findLastIndex((r) => r?.kind === 'request' && r.by === 'me');
     for (const [index, line] of lines.entries()) {
         if (line.type === 'note') {
-            frag.append(el('div', 'stphone-note', line.text));
+            const rel = relations[index];
+            if (!rel) {
+                frag.append(el('div', 'stphone-note', systemText(line.text) ?? line.text));
+                continue;
+            }
+            // 被拒收的那条消息旁边挂一个红色感叹号
+            if ((rel.kind === 'rejected' || rel.kind === 'notFriend') && lastRow && !lastRow.classList.contains('stphone-row--failed')) {
+                lastRow.classList.add('stphone-row--failed');
+                const mark = el('span', 'stphone-fail', '!');
+                mark.title = '没发出去';
+                lastRow.prepend(mark);
+            }
+            const text = relationText(rel, block.contact);
+            // 还不是好友的那一大段提示只留最后一条，前面的只挂感叹号
+            if (text === null || (rel.kind === 'notFriend' && index !== lastNotFriend)) continue;
+            const note = el('div', 'stphone-note stphone-note--system', text);
+            let act = '';
+            if (actionable && relation) {
+                if (rel.kind === 'notFriend' && index === lastNotFriend && relation.view === 'deletedBy' && index > lastMyAsk) act = 'request';
+                if (rel.kind === 'request' && rel.by === 'them' && index === lastAsk && relation.view === 'deleted' && relation.request === 'them') act = 'accept';
+            }
+            if (act) {
+                const btn = el('button', 'stphone-rel-act', act === 'request' ? '发送朋友验证' : '通过');
+                btn.type = 'button';
+                btn.dataset.relAct = act;
+                note.append(' ', btn);
+            }
+            frag.append(note);
             continue;
         }
         const t = minutesOf(line.time);
@@ -252,6 +306,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         wrap.append(bubble);
         row.append(wrap);
         frag.append(row);
+        lastRow = row;
     }
     return { frag, lastShown: shown };
 }
@@ -290,7 +345,12 @@ function paintPanel(root, mesId, message, block) {
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
     const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices });
+    // 和这个人现在的关系（拉黑 / 删除）：只有还能操作的单聊面板要看，前面楼里做的也算
+    // 对方正在回的那会儿（流式一帧帧重画）关系不会变，用上一次算好的
+    if (!actionable || group) st.relation = null;
+    else if (!st.pending || !st.relation) st.relation = relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
+    const relation = st.relation;
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices, relation });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
@@ -327,6 +387,23 @@ function paintPanel(root, mesId, message, block) {
     if (sendBtn) {
         sendBtn.textContent = st.pending ? '停止' : '发送';
         sendBtn.classList.toggle('stphone-send--stop', !!st.pending);
+    }
+    // 我把对方拉黑 / 删除了：输入框换成一条提示，带一个撤回的按钮
+    const bar = root.querySelector('.stphone-relbar');
+    if (bar) {
+        const barred = relation?.view === 'blocked' || relation?.view === 'deleted';
+        root.dataset.relation = relation?.view ?? 'normal';
+        bar.hidden = !barred;
+        root.querySelector('.stphone-foot').hidden = barred;
+        if (!barred) bar.replaceChildren();
+        else {
+            const blocked = relation.view === 'blocked';
+            const btn = el('button', 'stphone-rel-act', blocked ? '解除拉黑' : '重新添加');
+            btn.type = 'button';
+            btn.dataset.relAct = blocked ? 'unblock' : 'request';
+            btn.disabled = !!st.pending;
+            bar.replaceChildren(el('span', '', blocked ? '已拉黑，收不到对方的消息' : (relation.request === 'me' ? '已发送朋友验证，等对方通过' : '已删除好友')), btn);
+        }
     }
     if (stick) scrollToEnd(body);
 }
@@ -406,7 +483,10 @@ const COMPOSE = [
  * @param {(file: File, caption: string) => Promise<void>} sendPhoto 发一张图片；发不出去就抛错
  * @returns {{tray: HTMLElement, toggle: () => void}}
  */
-function buildTray(send, members, mention, sendPhoto) {
+/**
+ * @param {{view: () => string, act: (kind: string, note?: string) => void} | null} [relation] 单聊才有：拉黑、删除好友、发朋友验证
+ */
+function buildTray(send, members, mention, sendPhoto, relation = null) {
     const tray = el('div', 'stphone-tray');
     tray.hidden = true;
     const photoForm = () => {
@@ -511,6 +591,17 @@ function buildTray(send, members, mention, sendPhoto) {
         }
         tray.replaceChildren(row);
         const people = members();
+        // 单聊里还能拉黑、删除对方（已经拉黑 / 删除了的时候输入栏整个换掉了，到不了这里）
+        if (!people.length && relation) {
+            for (const [kind, icon, label] of [['block', '🚫', '拉黑'], ['delete', '🗑', '删除好友']]) {
+                const chip = el('button', 'stphone-tray-chip stphone-tray-chip--rel');
+                chip.type = 'button';
+                chip.dataset.rel = kind;
+                chip.append(el('span', 'stphone-tray-icon', icon), el('span', '', label));
+                chip.addEventListener('click', () => confirmForm(kind, icon, label));
+                row.append(chip);
+            }
+        }
         if (!people.length) return;
         const ats = el('div', 'stphone-tray-ats');
         for (const name of ['所有人', ...people]) {
@@ -580,6 +671,57 @@ function buildTray(send, members, mention, sendPhoto) {
         tray.replaceChildren(box);
         a.focus();
     };
+    const confirmForm = (kind, icon, label) => {
+        const box = el('div', 'stphone-tray-form');
+        const hint = el('div', 'stphone-tray-hint', kind === 'block'
+            ? '拉黑后对方发来的消息你都收不到，对方不会收到通知，要等他自己发消息被拒收才知道。之后可以解除。'
+            : '删除后对方发不了消息，要重新加好友、你通过了才能再聊。对方不会收到通知。');
+        const ok = el('button', 'stphone-tray-ok stphone-tray-ok--danger', label);
+        const back = el('button', 'stphone-tray-back', '取消');
+        ok.type = 'button';
+        back.type = 'button';
+        ok.addEventListener('click', () => {
+            close();
+            relation.act(kind);
+        });
+        back.addEventListener('click', menu);
+        const buttons = el('div', 'stphone-tray-buttons');
+        buttons.append(back, ok);
+        box.append(el('div', 'stphone-tray-title', `${icon} ${label}`), hint, buttons);
+        tray.replaceChildren(box);
+    };
+    /** 发朋友验证：写一句验证消息 */
+    const requestForm = () => {
+        const box = el('div', 'stphone-tray-form');
+        const note = el('input', 'stphone-field');
+        note.type = 'text';
+        note.autocomplete = 'off';
+        note.maxLength = 60;
+        note.placeholder = '验证消息（可不写）';
+        const ok = el('button', 'stphone-tray-ok', '发送');
+        const back = el('button', 'stphone-tray-back', '取消');
+        ok.type = 'button';
+        back.type = 'button';
+        const submit = () => {
+            const said = note.value;
+            close();
+            relation.act('request', said);
+        };
+        ok.addEventListener('click', submit);
+        back.addEventListener('click', close);
+        note.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                submit();
+            }
+        });
+        const buttons = el('div', 'stphone-tray-buttons');
+        buttons.append(back, ok);
+        box.append(el('div', 'stphone-tray-title', '👋 发送朋友验证'), note, buttons);
+        tray.replaceChildren(box);
+        tray.hidden = false;
+        note.focus();
+    };
     const close = () => {
         tray.hidden = true;
         tray.replaceChildren();
@@ -592,7 +734,7 @@ function buildTray(send, members, mention, sendPhoto) {
             close();
         }
     };
-    return { tray, toggle };
+    return { tray, toggle, requestForm };
 }
 
 // ───────── 朋友圈 ─────────
@@ -904,6 +1046,7 @@ function buildPanel(mesId, message, block) {
     const live = canReply && isLatestFloor(mesId);
 
     let mention = null;
+    let askRequest = null;
     const root = el('div', 'stphone');
     root.dataset.app = block.app;
     root.dataset.block = String(block.index);
@@ -947,21 +1090,27 @@ function buildPanel(mesId, message, block) {
             const lines = parseLines(now.body);
             return isGroup(now, lines, ctx.name1) ? roster(now, lines, ctx.name1) : [];
         };
-        const { tray, toggle } = buildTray((text) => {
+        const { tray, toggle, requestForm } = buildTray((text) => {
             if (blockState(message, block.index).pending) return false;
             handlers.onSend(message, block.index, text);
             return true;
         }, people, (name) => mention(name), async (file, caption) => {
             if (blockState(message, block.index).pending) throw new Error('对方正在回消息，等一下再发');
             await handlers.onSendPhoto(message, block.index, file, caption);
+        }, {
+            act: (kind, note) => handlers.onRelation(message, block.index, kind, note),
         });
+        askRequest = requestForm;
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
         plus.title = '图片、语音、定位、转账、红包、音乐、链接';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
+        // 拉黑 / 删除了对方时，这一条顶替输入栏
+        const bar = el('div', 'stphone-relbar');
+        bar.hidden = true;
         // user 自己发起的对话记在 user 楼层里，那里没有重 roll
-        root.append(tray, foot);
+        root.append(tray, foot, bar);
         if (!message.is_user) root.append(el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
 
         const submit = () => {
@@ -996,6 +1145,12 @@ function buildPanel(mesId, message, block) {
         if (!(e.target instanceof Element)) return;
         if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
         if (e.target.closest('.stphone-reply-now')) handlers.onReplyNow(message, block.index);
+        // 解除拉黑、通过申请直接做；发朋友验证先写一句话
+        const rel = e.target.closest('[data-rel-act]');
+        if (rel && !rel.disabled && !root.classList.contains('stphone--frozen')) {
+            if (rel.dataset.relAct === 'request') askRequest?.();
+            else handlers.onRelation(message, block.index, rel.dataset.relAct);
+        }
         const card = e.target.closest('.stphone-photo[data-img-desc]');
         if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
         const img = e.target.closest('.stphone-photo img');
@@ -1122,6 +1277,9 @@ function freezePanel(root) {
     root.querySelector('.stphone-foot')?.remove();
     root.querySelector('.stphone-tray')?.remove();
     root.querySelector('.stphone-hint')?.remove();
+    // 旧楼里不能再解除拉黑、发朋友验证、通过申请
+    root.querySelector('.stphone-relbar')?.remove();
+    root.querySelectorAll('.stphone-rel-act').forEach((node) => node.remove());
     // 旧楼的转账和红包不能再点了
     root.querySelectorAll('.stphone-card-actions').forEach((node) => node.remove());
     root.querySelectorAll('[data-card-act]').forEach((node) => {

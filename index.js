@@ -7,8 +7,8 @@ import { addComments, addLikes, buildFeedBlock, feedImages, locatePost, parseFee
 import { activeLooks } from './src/looks.js';
 import { askCompose, askMoment, importQuickReplies, replyMode } from './src/outbox.js';
 import {
-    ME, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, splitMembers,
+    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
+    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -154,7 +154,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, photos: attached } = await buildMessages(mesId, blockIndex);
+        const { messages, block, lines, replyAs, photos: attached, relation, allowCut } = await buildMessages(mesId, blockIndex);
         const replyOptions = { contact: replyAs, meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
@@ -176,9 +176,13 @@ async function requestReply(message, blockIndex, earlierSave) {
         });
         if (controller.signal.aborted) return;
 
-        const { lines: reply, dropped, actions, seen } = parseReply(raw, replyOptions);
-        // 只回了一个 [收款] 也算数：对方收了钱没说话
-        if (!reply.length && !actions.length && !seen.length) {
+        const parsed = parseReply(raw, replyOptions);
+        const { dropped, actions, seen } = parsed;
+        // 拉黑 / 删除着的时候，对方的消息不一定到得了；对方自己也可能拉黑、删除、发好友申请
+        const { entries, quiet } = settleRelationReply(relation, parsed.lines, parsed.relations, allowCut);
+        const reply = entries.filter((e) => typeof e !== 'string');
+        // 只回了一个 [收款] 也算数：对方收了钱没说话；对方不理（没通过申请、没来加好友）也是正常结果
+        if (!entries.length && !actions.length && !seen.length && !quiet) {
             throw new Error(dropped ? '模型只替"我"写了消息，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
@@ -193,7 +197,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         attached.forEach((url, i) => {
             text = setImageDesc(text, target.index, url, seen[i] || '图片') ?? text;
         });
-        commit(message, appendLines(text, target.index, reply.map(formatLine)));
+        commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
         written = true;
         // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
         if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).slice(0, 1).map((l) => ({ index: target.index, desc: l.image.desc }));
@@ -299,9 +303,27 @@ async function onSend(message, blockIndex, input, { now = false } = {}) {
     // input 是输入框里的字；也可以直接给已经拼好的"我"行（发图片时用）
     const mine = Array.isArray(input) ? input : buildMyLines(input, parseLines(block.body));
     if (!mine.length) return;
+    const relation = threadRelation(mesId, block);
+    if (relation?.view === 'blocked' || relation?.view === 'deleted') {
+        notify('info', relation.view === 'blocked' ? '你把对方拉黑了，先解除拉黑再发' : '你把对方删除了，先重新添加再发');
+        refreshPanel(message, blockIndex);
+        return;
+    }
 
-    commit(message, appendLines(message.mes, blockIndex, mine.map(formatLine)));
+    commit(message, appendLines(message.mes, blockIndex, markUndelivered(mine, relation)));
     blockState(message, blockIndex).error = '';
+    // 被对方拉黑 / 删除了：消息发不过去，对方也就不会回
+    if (relation && relation.view !== 'normal') {
+        cancelWait(blockState(message, blockIndex));
+        refreshPanel(message, blockIndex);
+        try {
+            await ctx.saveChat();
+        } catch (err) {
+            console.error(LOG, '保存聊天失败', err);
+            notify('error', '消息已写进正文，但保存聊天失败');
+        }
+        return;
+    }
     // 先把"我"这行存下来，同时就去请求回复，不让存档拖慢"对方正在输入"
     const saved = Promise.resolve(ctx.saveChat()).catch((err) => {
         console.error(LOG, '保存聊天失败', err);
@@ -313,6 +335,68 @@ async function onSend(message, blockIndex, input, { now = false } = {}) {
     } else {
         await scheduleReply(message, blockIndex, saved);
     }
+}
+
+/** 这段对话里两个人现在的关系（拉黑 / 删除）；群聊、别人的手机没有这回事，返回 null。 */
+function threadRelation(mesId, block) {
+    const ctx = getContext();
+    if (!block || block.screen || isFeedBlock(block) || block.members.length || !isUserOwner(block.owner, ctx.name1)) return null;
+    return relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
+}
+
+/**
+ * user 在面板里拉黑 / 解除拉黑 / 删除好友 / 发朋友验证 / 通过对方的申请。
+ * 记成一行系统提示写进正文；该对方有反应的（被删了来加好友、收到申请、申请被通过）接着请求回复。
+ * @param {'block'|'unblock'|'delete'|'request'|'accept'} act
+ * @param {string} [note] 朋友验证里写的话
+ */
+async function onRelation(message, blockIndex, act, note = '') {
+    const ctx = getContext();
+    const mesId = ctx.chat.indexOf(message);
+    const block = findPhoneBlocks(message.mes)[blockIndex];
+    if (mesId < 0 || !block) return;
+    if (mesId !== ctx.chat.length - 1) {
+        notify('info', '只有最新一楼的手机可以操作');
+        syncLiveFloor();
+        return;
+    }
+    const st = blockState(message, blockIndex);
+    if (st.pending) {
+        notify('info', '对方正在回消息，等一下');
+        return;
+    }
+    const rel = threadRelation(mesId, block);
+    if (!rel) return;
+    let mark = '';
+    let reply = false;
+    // 对方的申请还挂着的时候点「重新添加」，就是通过
+    const accepting = rel.view === 'deleted' && rel.request === 'them' && (act === 'accept' || act === 'request');
+    if (accepting) {
+        mark = RELATION_MARKS.myAccept;
+        reply = true;
+    } else if (act === 'block' && !rel.iBlocked) {
+        mark = RELATION_MARKS.myBlock;
+    } else if (act === 'unblock' && rel.iBlocked) {
+        mark = RELATION_MARKS.myUnblock;
+    } else if (act === 'delete' && rel.deletedBy !== 'me') {
+        mark = RELATION_MARKS.myDelete;
+        // 对方发现被删了，可能来加好友；本来就被对方拉黑 / 删除着的，对方不会来
+        reply = !rel.iBlocked && !rel.theyBlocked && !rel.deletedBy;
+    } else if (act === 'request' && rel.deletedBy && !rel.iBlocked) {
+        mark = requestMark('me', sanitizeText(note).slice(0, 60));
+        reply = !rel.theyBlocked;
+    }
+    if (!mark) return;
+    cancelWait(st);
+    commit(message, appendLines(message.mes, blockIndex, [mark]));
+    st.error = '';
+    refreshPanel(message, blockIndex);
+    const saved = Promise.resolve(ctx.saveChat()).catch((err) => {
+        console.error(LOG, '保存聊天失败', err);
+        notify('error', '已写进正文，但保存聊天失败');
+    });
+    if (reply) await requestReply(message, blockIndex, saved);
+    else await saved;
 }
 
 /** user 点了对方发来的转账（收款 / 退还）或红包（拆开）：把结果记在那条卡片上，不另外请求回复。 */
@@ -650,14 +734,46 @@ async function startThread({ to, app, members = [], text, reply, time, narration
     const lead = String(narration ?? '').trim();
     const withLead = (block) => (lead ? `${lead}\n\n${block}` : block);
 
+    // 前面带着正文的，总是新开一楼：正文没法塞进上一楼里
+    const live = (!lead && last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app))) || null;
+    const useApp = live?.app || app || settings.composeApp || '微信';
+    // 和这个人现在的关系（拉黑 / 删除），群聊没有
+    const relation = members.length || live?.members.length ? null : relationAt(ctx.chat, lastId, { contact, app: useApp, userName: ctx.name1 });
+    // 对方收得到吗：被对方拉黑 / 删除着、或者我发的只是一条好友申请时，回短信的模型不用回这几句话
+    let reachable = !relation || relation.view === 'normal';
+
     // 新开一段对话时的整块 <phone>
     const freshBlock = () => {
         // 时间：自己写了就用自己的；不然接着最近几楼手机里的时间往后一分钟；都没有就不写
         const recent = recentPhoneTime(ctx.chat.slice(-6).map((m) => m.mes));
         const stamp = normalizeTime(time) || (recent ? addMinutes(recent, 1) : '');
-        const lines = String(text ?? '').split(/\r?\n/).map(sanitizeText).filter(Boolean).map((t) => ({ type: 'msg', time: stamp, sender: ME, text: t }));
-        if (!lines.length) throw new Error('还没写要说的话');
-        return buildPhoneBlock({ app: app || settings.composeApp || '微信', contact, members, lines });
+        const mine = String(text ?? '').split(/\r?\n/).map(sanitizeText).filter(Boolean).map((t) => ({ type: 'msg', time: stamp, sender: ME, text: t }));
+        if (!mine.length) throw new Error('还没写要说的话');
+        const lines = [];
+        const notes = [];
+        let rel = relation;
+        if (rel?.iBlocked) {
+            // 之前把对方拉黑了：又主动找对方，就是放出来了
+            lines.push(RELATION_MARKS.myUnblock);
+            rel = { ...rel, iBlocked: false };
+            rel.view = relationView(rel);
+            notes.push(`之前把${contact}拉黑了，已经顺手解除`);
+        }
+        if (rel?.view === 'deleted' && rel.request === 'them') {
+            // 之前把对方删了，对方的好友申请还挂着：通过了再说话
+            lines.push(RELATION_MARKS.myAccept, ...mine.map(formatLine));
+            reachable = !rel.theyBlocked;
+            notes.push(`已经通过${contact}的好友申请`);
+        } else if (rel?.view === 'deleted') {
+            // 之前把对方删了：这句话当成朋友验证发过去
+            lines.push(requestMark('me', mine[0].text.slice(0, 60)));
+            reachable = !rel.theyBlocked;
+            notes.push(`之前把${contact}删除了，这句话当成朋友验证发过去了`);
+        } else {
+            lines.push(...markUndelivered(mine, rel));
+            reachable = !rel || rel.view === 'normal';
+        }
+        return { text: buildPhoneBlock({ app: useApp, contact, members, lines }), notes };
     };
 
     // 先不回、自己接着写：不发出去，把这段手机消息放进输入框，user 接着写正文，自己点发送
@@ -665,7 +781,7 @@ async function startThread({ to, app, members = [], text, reply, time, narration
         const box = document.querySelector('#send_textarea');
         if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
         const before = box.value.replace(/\s+$/, '');
-        box.value = `${before ? `${before}\n` : ''}${withLead(freshBlock())}\n`;
+        box.value = `${before ? `${before}\n` : ''}${withLead(freshBlock().text)}\n`;
         box.dispatchEvent(new Event('input', { bubbles: true }));
         box.focus();
         box.setSelectionRange(box.value.length, box.value.length);
@@ -673,26 +789,29 @@ async function startThread({ to, app, members = [], text, reply, time, narration
         return;
     }
 
-    // 前面带着正文的，总是新开一楼：正文没法塞进上一楼里
-    const live = !lead && last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app));
     if (live) {
         if (blockState(last, live.index).pending) throw new Error('对方正在回消息，等一下再发');
+        if (relation?.view === 'blocked') throw new Error(`你把${contact}拉黑了，先在手机面板里点「解除拉黑」`);
+        if (relation?.view === 'deleted') throw new Error(`你把${contact}删除了，先在手机面板里点「重新添加」`);
         if (mode === 'phone') {
             onSend(last, live.index, text, { now: true });
             return;
         }
         const mine = buildMyLines(text, parseLines(live.body));
         if (!mine.length) throw new Error('还没写要说的话');
-        commit(last, appendLines(last.mes, live.index, mine.map(formatLine)));
+        commit(last, appendLines(last.mes, live.index, markUndelivered(mine, relation)));
         await ctx.saveChat();
         rerender(lastId);
     } else {
-        const message = await postUserFloor(withLead(freshBlock()));
+        const fresh = freshBlock();
+        const message = await postUserFloor(withLead(fresh.text));
+        for (const note of fresh.notes) notify('info', note);
         // 正文里可能自己就带着手机块，刚发的这段总是最后一个
         const block = findPhoneBlocks(message?.mes ?? '').at(-1);
         if (!block || block.contact !== contact || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
         if (mode === 'phone') {
-            requestReply(message, block.index);
+            // 发不到对方手机上的（被拉黑、被删除），对方不会回
+            if (reachable) requestReply(message, block.index);
             return;
         }
     }
@@ -854,6 +973,7 @@ async function init() {
         onSend: (message, blockIndex, input) => onSend(message, blockIndex, input),
         onTyping,
         onReplyNow: replyNow,
+        onRelation,
         onRetry: (message, blockIndex) => {
             cancelWait(blockState(message, blockIndex));
             if (!isFeedBlock(findPhoneBlocks(message.mes)[blockIndex])) return requestReply(message, blockIndex);

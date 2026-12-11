@@ -2933,3 +2933,68 @@ img.stphone-zoom {
 .stphone-scr--alipay .sx-pos {
     color: #ff6a00;
 }
+
+/* 拉黑 / 删除好友 */
+.stphone-note--system {
+    max-width: 86%;
+    line-height: 1.5;
+}
+
+/* 没发出去的消息旁边的红色感叹号 */
+.stphone-row--failed {
+    align-items: center;
+    gap: 0.4em;
+}
+
+.stphone-fail {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 1.35em;
+    height: 1.35em;
+    border-radius: 50%;
+    background: var(--stphone-danger);
+    color: #fff;
+    font-size: 0.8em;
+    font-weight: 700;
+    line-height: 1;
+}
+
+/* 系统提示里的小按钮（发送朋友验证 / 通过）和拉黑后顶替输入栏的那一条 */
+.stphone .stphone-rel-act {
+    margin: 0 0 0 0.3em;
+    padding: 0.1em 0.7em;
+    border: 1px solid var(--stphone-border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--stphone-at, inherit);
+    font: inherit;
+    cursor: pointer;
+}
+
+.stphone .stphone-rel-act:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.stphone-relbar {
+    display: flex;
+    gap: 0.6em;
+    align-items: center;
+    justify-content: center;
+    padding: 0.6em;
+    border-top: 1px solid var(--stphone-border);
+    background: var(--stphone-head-bg);
+    color: var(--stphone-muted);
+    font-size: 0.85em;
+}
+
+.stphone-relbar[hidden] {
+    display: none;
+}
+
+.stphone .stphone-tray-ok--danger {
+    background: var(--stphone-danger);
+    color: #fff;
+}

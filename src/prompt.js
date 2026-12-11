@@ -2,7 +2,7 @@
 
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
-import { ME, UNSEEN, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, replaceBlocks, stripImageUrls } from './parser.js';
+import { ME, UNSEEN, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
 import { activeLooks } from './looks.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
@@ -16,6 +16,10 @@ export const CARD_RULE = `除了文字，还可以发六种特殊消息。每条
    线程里"我"发来的语音，方括号里就是"我"说的话；"我"发来的定位就是"我"现在在的地方。
    线程里"我"发来的转账或红包：这个人收下，就单独一行写 [收款]（红包写 [领取]）；不肯收转账就写 [退还]；还没看到手机或还在犹豫就先不写。写完照常回消息。后面已经带着"已收款 / 已退还 / 已领取"的是处理完的，不要再处理。
    对方自己发出去的转账和红包，收不收由"我"决定，不要替"我"写结果。`;
+
+/** 拉黑 / 删除好友的规则（只有单聊有）。 */
+export const RELATION_RULE = `线程里 [系统：……] 这样的行是手机上的系统提示，是已经发生的事实（谁把谁拉黑、删除了，谁发了好友申请），不是谁发的消息；你自己不要写 [系统：……]。
+   这个人可以把"我"拉黑或者删掉好友：单独一行写 [拉黑] 或 [删除好友]，写了之后这次就不再发别的消息。这是很重的举动，只有按人设和剧情，这个人此刻真的被气到、伤到、下了决心要断联系时才做，平常的拌嘴、冷战、赌气都不要用；一次回复最多一个。`;
 
 /** 世界书里教主 AI 怎么输出 <phone> 的条目，对回短信的模型没用还会带偏，去掉。 */
 export function stripPhoneRules(text) {
@@ -79,7 +83,8 @@ export function groupRule(contact, members) {
 /**
  * @param {number} mesId 楼层号
  * @param {number} blockIndex 这一楼里第几个 <phone>
- * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[], replyAs: string, photos: string[]}>}
+ * @returns {Promise<{messages: {role: string, content: string}[], block: object, lines: object[], replyAs: string, photos: string[], relation: object|null, allowCut: boolean}>}
+ *   relation：两个人现在的关系（拉黑 / 删除），群聊是 null；allowCut：对方能不能主动拉黑、删除"我"
  *   replyAs：模型没写名字的行算谁说的（私聊是对方；群聊是最近说话的那个成员）
  *   photos："我"发的、模型还没看过的图片地址（开着识图时才有），调用方把图附在 user 消息后面
  */
@@ -116,6 +121,12 @@ export async function buildMessages(mesId, blockIndex) {
     }
     if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
     if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;
+    // 两个人现在的关系（拉黑 / 删除）：前面楼里做的也算。群聊里没有这回事
+    const relation = group ? null : relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex });
+    const allowCut = settings.relationEnabled !== false;
+    if (relation && (allowCut || relation.view !== 'normal')) {
+        system[0] += `\n${ruleNo++}. ${allowCut ? RELATION_RULE : RELATION_RULE.split('\n')[0]}`;
+    }
     if (settings.includeCard) {
         const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
             .filter(Boolean)
@@ -143,6 +154,15 @@ export async function buildMessages(mesId, blockIndex) {
             ? `现在以「${contact}」的身份回复"我"刚发的消息。只输出新的消息行。`
             : `现在以「${contact}」的身份接着发消息。只输出新的消息行。`;
     }
+    // 好友关系断着的时候，对方能做的事不一样
+    const lastNote = lines.at(-1)?.type === 'note' ? parseRelation(lines.at(-1).text) : null;
+    if (relation?.view === 'normal' && lastNote?.kind === 'accept' && lastNote.by === 'me') {
+        ask = `"我"刚通过了「${contact}」的好友申请，两个人又能聊天了。现在以「${contact}」的身份接着发消息。只输出新的消息行。`;
+    } else if (relation?.deletedBy && relation.request === 'me') {
+        ask = `"我"刚给「${contact}」发了好友申请${relation.note ? `，验证消息是"${relation.note}"` : ''}。现在以「${contact}」的身份决定：愿意加回来，就先单独一行写 [通过好友申请]，再接着发消息；按人设和此刻的心情不想理、还在气头上，就只写一行 [沉默]。除此之外不要输出别的。`;
+    } else if (relation?.view === 'deleted') {
+        ask = `"我"把「${contact}」从好友里删掉了。「${contact}」现在发消息"我"是收不到的（对方那边会提示还不是好友），只能发好友申请。现在以「${contact}」的身份决定：这个人发现以后想把"我"加回来，就单独一行写 [好友申请：验证消息]，验证消息是这个人会写的一句话，不超过 30 个字；${relation.request === 'them' ? '之前发过的申请"我"还没通过，可以再发一次，也可以不发；' : ''}按人设不会来加、还没发现、或者拉不下脸，就只写一行 [沉默]。除此之外不要输出别的。`;
+    }
     if (photos.length) {
         ask += `\n线程里"我"发的、写着"${UNSEEN}"的图片有 ${photos.length} 张，按先后顺序附在这条消息后面。先为每张图单独写一行 [识图：用一两句话客观描述图里看得到的内容]，再照常回消息；回的时候要像这个人真的在手机上看到了这张图一样。`;
     }
@@ -155,6 +175,8 @@ export async function buildMessages(mesId, blockIndex) {
     return {
         block,
         lines,
+        relation,
+        allowCut,
         // 群名不是人：没写名字的行算最近说话的那个成员
         replyAs: group ? (speakers.at(-1) ?? roster[0] ?? contact) : contact,
         photos,

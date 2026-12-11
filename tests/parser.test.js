@@ -6,6 +6,7 @@ import {
     appendLines,
     buildMyLines,
     looksLikeNarration,
+    RELATION_MARKS, markUndelivered, parseRelation, parseRelationAct, relationAt, relationState, requestMark, settleRelationReply, systemText,
     voiceSeconds,
     buildPhoneBlock,
     knownContacts,
@@ -451,4 +452,153 @@ test('输入框里的字：像剧情正文的先发正文，短短一句的当�
     assert.equal(looksLikeNarration('明天见（记得带伞）'), false);
     assert.equal(looksLikeNarration('   '), false);
     assert.equal(looksLikeNarration(null), false);
+});
+
+test('拉黑 / 删除的系统提示：认得出是谁做了什么', () => {
+    const M = RELATION_MARKS;
+    assert.deepEqual(parseRelation(M.myBlock), { kind: 'block', by: 'me', note: '' });
+    assert.deepEqual(parseRelation(M.myUnblock), { kind: 'unblock', by: 'me', note: '' });
+    assert.deepEqual(parseRelation(M.myDelete), { kind: 'delete', by: 'me', note: '' });
+    assert.deepEqual(parseRelation(M.theirBlock), { kind: 'block', by: 'them', note: '' });
+    assert.deepEqual(parseRelation(M.theirUnblock), { kind: 'unblock', by: 'them', note: '' });
+    assert.deepEqual(parseRelation(M.theirDelete), { kind: 'delete', by: 'them', note: '' });
+    assert.deepEqual(parseRelation(M.rejected), { kind: 'rejected', by: '', note: '' });
+    assert.deepEqual(parseRelation(M.notFriend), { kind: 'notFriend', by: '', note: '' });
+    assert.deepEqual(parseRelation(M.myAccept), { kind: 'accept', by: 'me', note: '' });
+    assert.deepEqual(parseRelation(M.theirAccept), { kind: 'accept', by: 'them', note: '' });
+    assert.deepEqual(parseRelation(requestMark('me', '我错了')), { kind: 'request', by: 'me', note: '我错了' });
+    assert.deepEqual(parseRelation(requestMark('them', '开门[快]\n')), { kind: 'request', by: 'them', note: '开门 快' });
+    assert.deepEqual(parseRelation(requestMark('them')), { kind: 'request', by: 'them', note: '' });
+    // 主 AI 写得稍微不一样也认
+    assert.equal(parseRelation('【系统： 对方已将我加入黑名单】').kind, 'block');
+    assert.equal(parseRelation('[系统：对方解除了对我的拉黑]').kind, 'unblock');
+    assert.equal(parseRelation('[系统：对方同意了我的好友申请]').kind, 'accept');
+    // 别的系统提示、普通的话不算
+    assert.equal(parseRelation('[系统：对方撤回了一条消息]'), null);
+    assert.equal(parseRelation('[系统：对方拒绝了我的好友申请]'), null);
+    assert.equal(parseRelation('我把对方拉黑了'), null);
+    assert.equal(systemText('[系统：对方撤回了一条消息]'), '对方撤回了一条消息');
+    assert.equal(systemText('对方撤回了一条消息'), null);
+});
+
+test('两个人的关系：拉黑各管各的，删除要重新加好友', () => {
+    const M = RELATION_MARKS;
+    const notes = (...texts) => texts.map((text) => ({ type: 'note', text }));
+    assert.equal(relationState([]).view, 'normal');
+    assert.equal(relationState(notes(M.myBlock)).view, 'blocked');
+    assert.equal(relationState(notes(M.myBlock, M.myUnblock)).view, 'normal');
+    assert.equal(relationState(notes(M.theirBlock)).view, 'blockedBy');
+    assert.equal(relationState(notes(M.theirBlock, M.rejected, M.theirUnblock)).view, 'normal');
+    // 对方拉黑了我，我又拉黑了对方再解除：对方那边的拉黑还在
+    assert.equal(relationState(notes(M.theirBlock, M.myBlock)).view, 'blocked');
+    assert.equal(relationState(notes(M.theirBlock, M.myBlock, M.myUnblock)).view, 'blockedBy');
+    // 删除：发申请不算恢复，通过了才算
+    assert.equal(relationState(notes(M.myDelete)).view, 'deleted');
+    let st = relationState(notes(M.myDelete, requestMark('them', '？')));
+    assert.deepEqual([st.view, st.request, st.note], ['deleted', 'them', '？']);
+    assert.equal(relationState(notes(M.myDelete, requestMark('them', '？'), M.myAccept)).view, 'normal');
+    st = relationState(notes(M.theirDelete, M.notFriend, requestMark('me', '是我')));
+    assert.deepEqual([st.view, st.request, st.note], ['deletedBy', 'me', '是我']);
+    assert.equal(relationState(notes(M.theirDelete, requestMark('me', '是我'), M.theirAccept)).view, 'normal');
+    // 没被删的时候写的好友申请不算数
+    assert.equal(relationState(notes(requestMark('them', '在吗'))).request, '');
+    // 普通消息不影响
+    assert.equal(relationState([{ type: 'msg', sender: 'A', text: M.myBlock }]).view, 'normal');
+});
+
+test('关系跨楼层：前面楼里拉黑的，后面楼的新对话里还是拉黑', () => {
+    const M = RELATION_MARKS;
+    const block = (contact, body, app = '微信', owner = 'user') => `<phone app="${app}" owner="${owner}" contact="${contact}">\n${body}\n</phone>`;
+    const chat = [
+        { mes: block('斯长留', `斯长留：你听我解释\n${M.myBlock}`) },
+        { mes: '他站在楼下。系统没有任何提示。' },
+        { mes: `${block('陈呈', '陈呈：在吗')}\n${block('斯长留', '斯长留：？')}` },
+        { mes: block('斯长留', M.myUnblock) },
+    ];
+    const who = { contact: '斯长留', app: '微信', userName: '小葵' };
+    assert.equal(relationAt(chat, 0, who).view, 'blocked');
+    assert.equal(relationAt(chat, 2, who).view, 'blocked');
+    assert.equal(relationAt(chat, 3, who).view, 'normal');
+    assert.equal(relationAt(chat, 2, { ...who, contact: '陈呈' }).view, 'normal');
+    assert.equal(relationAt(chat, 2, { ...who, app: '短信' }).view, 'normal', '拉黑只管这一个 app');
+    // 别人手机上的不算；同一楼里只看到指定的那个块为止
+    assert.equal(relationAt([{ mes: block('斯长留', M.myBlock, '微信', '陈呈') }], 0, who).view, 'normal');
+    const two = [{ mes: `${block('斯长留', M.myBlock)}\n${block('斯长留', M.myUnblock)}` }];
+    assert.equal(relationAt(two, 0, { ...who, blockIndex: 0 }).view, 'blocked');
+    assert.equal(relationAt(two, 0, who).view, 'normal');
+});
+
+test('回复里对方自己拉黑、删除、发申请、通过申请', () => {
+    assert.deepEqual(parseRelationAct('[拉黑]'), { kind: 'block', note: '' });
+    assert.deepEqual(parseRelationAct('【解除拉黑】'), { kind: 'unblock', note: '' });
+    assert.deepEqual(parseRelationAct('[删除好友]'), { kind: 'delete', note: '' });
+    assert.deepEqual(parseRelationAct('[通过好友申请]'), { kind: 'accept', note: '' });
+    assert.deepEqual(parseRelationAct('[不通过]'), { kind: 'silent', note: '' });
+    assert.deepEqual(parseRelationAct('[沉默]'), { kind: 'silent', note: '' });
+    assert.deepEqual(parseRelationAct('[好友申请：我错了，通过一下]'), { kind: 'request', note: '我错了，通过一下' });
+    assert.equal(parseRelationAct('拉黑'), null);
+    assert.equal(parseRelationAct('[拉黑] 再见'), null);
+
+    const reply = parseReply('斯长留：行\n斯长留：别再找我了\n[拉黑]\n[系统：对方把我拉黑了]', { contact: '斯长留' });
+    assert.deepEqual(reply.lines.map((l) => l.text), ['行', '别再找我了']);
+    assert.deepEqual(reply.relations, [{ kind: 'block', note: '', at: 2 }]);
+    const ok = parseReply('[通过好友申请]\n斯长留：下不为例', { contact: '斯长留' });
+    assert.deepEqual(ok.relations, [{ kind: 'accept', note: '', at: 0 }]);
+    assert.deepEqual(ok.lines.map((l) => l.text), ['下不为例']);
+    const ask = parseReply('[好友申请：？]\n[好友申请：开门]', { contact: '斯长留' });
+    assert.deepEqual(ask.relations.map((r) => [r.kind, r.note]), [['request', '？'], ['request', '开门']]);
+    assert.equal(ask.lines.length, 0);
+});
+
+test('markUndelivered：被拉黑 / 被删除时每条消息后面跟一行系统提示', () => {
+    const mine = [{ type: 'msg', time: '10:00', sender: '我', text: '在吗' }, { type: 'msg', time: '10:00', sender: '我', text: '理我一下' }];
+    assert.deepEqual(markUndelivered(mine, { view: 'normal' }), ['[10:00] 我：在吗', '[10:00] 我：理我一下']);
+    assert.deepEqual(markUndelivered(mine, null), ['[10:00] 我：在吗', '[10:00] 我：理我一下']);
+    assert.deepEqual(markUndelivered(mine, { view: 'blockedBy' }), ['[10:00] 我：在吗', RELATION_MARKS.rejected, '[10:00] 我：理我一下', RELATION_MARKS.rejected]);
+    assert.deepEqual(markUndelivered(mine.slice(0, 1), { view: 'deletedBy' }), ['[10:00] 我：在吗', RELATION_MARKS.notFriend]);
+    // 写回去再读出来，关系不变，消息还是消息
+    const lines = parseLines(markUndelivered(mine, { view: 'blockedBy' }).join('\n'));
+    assert.deepEqual(lines.map((l) => l.type), ['msg', 'note', 'msg', 'note']);
+});
+
+test('settleRelationReply：对方的回复放到现在的关系里看', () => {
+    const state = (...marks) => relationState(parseLines(marks.join('\n')));
+    const msg = (text) => ({ type: 'msg', time: '', sender: '斯长留', text });
+    const reply = (raw) => parseReply(raw, { contact: '斯长留' });
+    const settle = (st, raw, allow) => {
+        const r = reply(raw);
+        return settleRelationReply(st, r.lines, r.relations, allow);
+    };
+    // 群聊不管
+    assert.deepEqual(settleRelationReply(null, [msg('嗯')], [{ kind: 'block', note: '', at: 0 }]), { entries: [msg('嗯')], quiet: false });
+    // 正常：对方说完拉黑，后面的不要
+    let out = settle(state(), '行，别找我了\n[拉黑]\n还有一句');
+    assert.deepEqual(out.entries.map((e) => (typeof e === 'string' ? e : e.text)), ['行，别找我了', RELATION_MARKS.theirBlock]);
+    out = settle(state(), '[删除好友]');
+    assert.deepEqual(out.entries, [RELATION_MARKS.theirDelete]);
+    // 关掉了"对方可以拉黑我"
+    out = settle(state(), '行，别找我了\n[拉黑]', false);
+    assert.deepEqual(out.entries.map((e) => e.text), ['行，别找我了']);
+    // 正常时写的 [通过好友申请]、[好友申请] 没意义，丢掉
+    out = settle(state(), '[通过好友申请]\n嗯');
+    assert.deepEqual(out.entries.map((e) => e.text), ['嗯']);
+    // 我删了对方：消息到不了，只有好友申请算数
+    out = settle(state(RELATION_MARKS.myDelete), '你什么意思\n[好友申请：我错了，加回来好不好]');
+    assert.deepEqual(out.entries, ['[系统：对方发来好友申请：我错了，加回来好不好]']);
+    out = settle(state(RELATION_MARKS.myDelete), '[沉默]');
+    assert.deepEqual(out, { entries: [], quiet: true });
+    out = settle(state(RELATION_MARKS.myDelete), '你什么意思');
+    assert.deepEqual(out, { entries: [], quiet: true });
+    // 我发了申请：通过了才有消息；没写通过直接说话也算通过；沉默就什么都没有
+    const asked = state(RELATION_MARKS.theirDelete, requestMark('me', '对不起'));
+    out = settle(asked, '[通过好友申请]\n下不为例');
+    assert.deepEqual(out.entries.map((e) => (typeof e === 'string' ? e : e.text)), [RELATION_MARKS.theirAccept, '下不为例']);
+    out = settle(asked, '下不为例');
+    assert.deepEqual(out.entries.map((e) => (typeof e === 'string' ? e : e.text)), [RELATION_MARKS.theirAccept, '下不为例']);
+    assert.deepEqual(settle(asked, '[沉默]'), { entries: [], quiet: true });
+    assert.deepEqual(settle(asked, '[不通过]'), { entries: [], quiet: true });
+    // 写回去以后关系恢复
+    assert.equal(state(RELATION_MARKS.theirDelete, requestMark('me', '对不起'), RELATION_MARKS.theirAccept).view, 'normal');
+    // 被对方拉黑着：什么都到不了
+    assert.deepEqual(settle(state(RELATION_MARKS.theirBlock), '嗯'), { entries: [], quiet: true });
 });

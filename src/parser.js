@@ -270,6 +270,169 @@ export function parseAction(text) {
     return /领|红包/.test(m[1]) ? 'open' : 'accept';
 }
 
+// ───────── 拉黑 / 删除好友 ─────────
+// 都记成线程里的一行系统提示。"我"是这部手机的主人，"对方"是联系人。
+
+export const RELATION_MARKS = Object.freeze({
+    myBlock: '[系统：我把对方拉黑了]',
+    myUnblock: '[系统：我把对方移出了黑名单]',
+    myDelete: '[系统：我把对方删除了]',
+    theirBlock: '[系统：对方把我拉黑了]',
+    theirUnblock: '[系统：对方把我移出了黑名单]',
+    theirDelete: '[系统：对方把我删除了]',
+    rejected: '[系统：消息已发出，但被对方拒收了]',
+    notFriend: '[系统：对方开启了好友验证，我还不是对方的好友]',
+    myAccept: '[系统：我通过了对方的好友申请]',
+    theirAccept: '[系统：对方通过了我的好友申请]',
+});
+
+const SYSTEM_RE = /^[[【]\s*系统\s*[:：]\s*([\s\S]*?)\s*[\]】]$/;
+
+/** 好友申请那一行。验证消息里放不得方括号和换行。 */
+export function requestMark(by, note = '') {
+    const said = String(note ?? '').replace(/[[\]【】\r\n]+/g, ' ').trim();
+    return `[系统：${by === 'me' ? '我发送了好友申请' : '对方发来好友申请'}${said ? `：${said}` : ''}]`;
+}
+
+/** [系统：……] 里面的字；不是系统提示返回 null。 */
+export function systemText(text) {
+    const m = String(text ?? '').trim().match(SYSTEM_RE);
+    return m ? m[1] : null;
+}
+
+/**
+ * 系统提示里和拉黑 / 删除 / 好友申请有关的那些。
+ * @returns {{kind: 'block'|'unblock'|'delete'|'accept'|'request'|'rejected'|'notFriend', by: 'me'|'them'|'', note: string} | null}
+ */
+export function parseRelation(text) {
+    const s = systemText(text);
+    if (s === null) return null;
+    if (/拒收/.test(s)) return { kind: 'rejected', by: '', note: '' };
+    if (/(好友|朋友)验证/.test(s) && /不是/.test(s)) return { kind: 'notFriend', by: '', note: '' };
+    const by = /^我/.test(s) ? 'me' : (/^对方/.test(s) ? 'them' : '');
+    if (!by) return null;
+    if (/(好友|朋友)(申请|验证)/.test(s)) {
+        if (/不通过|没通过|没有通过|拒绝|忽略/.test(s)) return null;
+        if (/通过|同意|接受/.test(s)) return { kind: 'accept', by, note: '' };
+        const cut = s.search(/[:：]/);
+        return { kind: 'request', by, note: cut < 0 ? '' : s.slice(cut + 1).trim() };
+    }
+    if (/黑名单|拉黑/.test(s)) return { kind: /移出|解除|取消|放出/.test(s) ? 'unblock' : 'block', by, note: '' };
+    if (/删除|删掉|删了/.test(s)) return { kind: 'delete', by, note: '' };
+    return null;
+}
+
+/**
+ * 把一段线程（可以是好几楼接起来的）从头过一遍，得出现在两个人的关系。
+ * 拉黑是各管各的；删除是好友关系断了，要有一方发申请、另一方通过才恢复。
+ * view 是从"我"这边看到的样子：
+ *   blocked 我拉黑了对方 / deleted 我删了对方 / blockedBy 对方拉黑了我 / deletedBy 对方删了我 / normal
+ * @returns {{view: string, iBlocked: boolean, theyBlocked: boolean, deletedBy: string, request: string, note: string}}
+ */
+export function relationState(lines) {
+    const st = { view: 'normal', iBlocked: false, theyBlocked: false, deletedBy: '', request: '', note: '' };
+    for (const line of Array.isArray(lines) ? lines : []) {
+        if (line?.type !== 'note') continue;
+        const r = parseRelation(line.text);
+        if (!r) continue;
+        if (r.kind === 'block') st[r.by === 'me' ? 'iBlocked' : 'theyBlocked'] = true;
+        else if (r.kind === 'unblock') st[r.by === 'me' ? 'iBlocked' : 'theyBlocked'] = false;
+        else if (r.kind === 'delete') Object.assign(st, { deletedBy: r.by, request: '', note: '' });
+        else if (r.kind === 'accept') Object.assign(st, { deletedBy: '', request: '', note: '' });
+        else if (r.kind === 'request' && st.deletedBy) Object.assign(st, { request: r.by, note: r.note });
+    }
+    st.view = relationView(st);
+    return st;
+}
+
+/** 从"我"这边看是什么样：我做的排在对方做的前面（我拉黑了对方，就看不到对方有没有拉黑我）。 */
+export function relationView(st) {
+    if (st.iBlocked) return 'blocked';
+    if (st.deletedBy === 'me') return 'deleted';
+    if (st.theyBlocked) return 'blockedBy';
+    if (st.deletedBy === 'them') return 'deletedBy';
+    return 'normal';
+}
+
+/**
+ * 某个联系人现在的关系：把最近这些楼里同一个人、同一个 app 的手机对话按先后接起来看。
+ * @param {{mes: string}[]} chat 整段聊天
+ * @param {number} mesId 看到哪一楼为止（含）
+ * @param {{contact: string, app: string, userName?: string, blockIndex?: number, lookBack?: number}} thread
+ *   blockIndex：mesId 那一楼只看到第几个块为止（含）；不给就是整楼
+ */
+export function relationAt(chat, mesId, { contact, app, userName = '', blockIndex = Infinity, lookBack = 80 }) {
+    const lines = [];
+    for (let i = Math.max(0, mesId - lookBack); i <= mesId; i++) {
+        const text = chat?.[i]?.mes ?? '';
+        // 绝大多数楼层里没有这类提示，不用细看
+        if (!text.includes('系统')) continue;
+        for (const b of findPhoneBlocks(text)) {
+            if (i === mesId && b.index > blockIndex) break;
+            if (b.screen || isFeedBlock(b) || b.members.length || b.contact !== contact || b.app !== app || !isUserOwner(b.owner, userName)) continue;
+            if (b.body.includes('系统')) lines.push(...parseLines(b.body).filter((l) => l.type === 'note'));
+        }
+    }
+    return relationState(lines);
+}
+
+const RELATION_ACTS = [
+    [/^[[【]\s*(?:解除拉黑|取消拉黑|移出黑名单)\s*[\]】]$/, 'unblock'],
+    [/^[[【]\s*(?:拉黑|加入黑名单)\s*[\]】]$/, 'block'],
+    [/^[[【]\s*(?:删除好友|删好友|删除对方)\s*[\]】]$/, 'delete'],
+    [/^[[【]\s*(?:不通过|不同意|拒绝|沉默|无|不回)\s*[\]】]$/, 'silent'],
+    [/^[[【]\s*(?:通过好友申请|通过申请|通过验证|通过|同意)\s*[\]】]$/, 'accept'],
+];
+const REQUEST_ACT_RE = /^[[【]\s*(?:好友申请|朋友验证|加好友)\s*[:：]?\s*([^\]】]*?)\s*[\]】]$/;
+
+/**
+ * 回复里对方自己做的事：[拉黑] [解除拉黑] [删除好友] [通过好友申请] [好友申请：验证消息] [沉默]。
+ * @returns {{kind: string, note: string} | null}
+ */
+export function parseRelationAct(text) {
+    const s = String(text ?? '').trim();
+    for (const [re, kind] of RELATION_ACTS) if (re.test(s)) return { kind, note: '' };
+    const m = s.match(REQUEST_ACT_RE);
+    return m ? { kind: 'request', note: m[1].trim() } : null;
+}
+
+/**
+ * "我"发出去、对方收不到的消息：每条后面跟一行系统提示（被拉黑是拒收，被删除是还不是好友）。
+ * 关系正常时原样返回。返回的都是能直接写进正文的一行行字。
+ */
+export function markUndelivered(lines, state) {
+    const mark = state?.view === 'blockedBy' ? RELATION_MARKS.rejected : (state?.view === 'deletedBy' ? RELATION_MARKS.notFriend : '');
+    return lines.flatMap((l) => (mark ? [formatLine(l), mark] : [formatLine(l)]));
+}
+
+/**
+ * 对方这次回复里做的事，放到现在的关系里看哪些算数、哪些消息真的能到"我"手机上。
+ * @param {ReturnType<typeof relationState> | null} state 发请求时两人的关系；群聊给 null（群里没有拉黑删除）
+ * @param {object[]} lines parseReply 出来的消息行
+ * @param {{kind: string, note: string, at: number}[]} relations parseReply 出来的关系动作
+ * @param {boolean} [allowCut] 对方能不能主动拉黑 / 删除"我"
+ * @returns {{entries: (object|string)[], quiet: boolean}} entries：按顺序写进正文的消息行和系统提示；quiet：对方什么也没做，是正常结果
+ */
+export function settleRelationReply(state, lines, relations, allowCut = true) {
+    const has = (kind) => relations.some((r) => r.kind === kind);
+    if (!state) return { entries: lines, quiet: false };
+    // 我发了好友申请在等对方：通过了才能说话。没写通过却直接发了消息的，也算通过了
+    if (state.deletedBy && state.request === 'me' && !state.iBlocked && !state.theyBlocked) {
+        if (has('accept') || (!has('silent') && lines.length)) return { entries: [RELATION_MARKS.theirAccept, ...lines], quiet: false };
+        return { entries: [], quiet: true };
+    }
+    // 我把对方删了：对方的消息到不了，只能发好友申请
+    if (state.view === 'deleted') {
+        const ask = relations.filter((r) => r.kind === 'request').at(-1);
+        return ask ? { entries: [requestMark('them', ask.note)], quiet: false } : { entries: [], quiet: true };
+    }
+    if (state.view !== 'normal') return { entries: [], quiet: true };
+    const cut = allowCut ? relations.find((r) => r.kind === 'block' || r.kind === 'delete') : null;
+    if (!cut) return { entries: lines, quiet: !lines.length && has('silent') };
+    // 拉黑 / 删除之后就不会再发消息了
+    return { entries: [...lines.slice(0, cut.at), cut.kind === 'block' ? RELATION_MARKS.theirBlock : RELATION_MARKS.theirDelete], quiet: false };
+}
+
 function withImage(line) {
     const image = parseImage(line.text);
     if (image) line.image = image;
@@ -507,6 +670,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     const out = [];
     const actions = [];
     const seen = [];
+    const relations = [];
     let dropped = 0;
     let clock = base;
     // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
@@ -538,6 +702,14 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             seen.push(look);
             return;
         }
+        // 对方拉黑、删除、发好友申请、通过申请：记下是在第几条消息后面做的
+        const act = parseRelationAct(line.text);
+        if (act) {
+            relations.push({ ...act, at: out.length });
+            return;
+        }
+        // 系统提示不是谁发的消息，模型学着写的不要
+        if (systemText(line.text) !== null) return;
         // 模型发的图片消息只留描述，地址等真的生成出来再补
         const image = parseImage(line.text);
         if (image) {
@@ -560,7 +732,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         line.open = tailOpen && i === rows.length - 1;
         out.push(line);
     });
-    return { lines: out.slice(0, maxLines), dropped, actions, seen };
+    return { lines: out.slice(0, maxLines), dropped, actions, seen, relations };
 }
 
 export function isUserOwner(owner, userName) {
@@ -601,7 +773,8 @@ export function buildPhoneBlock({ app, contact, members = [], lines }) {
     const attrs = [`app="${attrValue(app) || '微信'}"`, 'owner="user"', `contact="${attrValue(contact)}"`];
     const list = members.map(attrValue).filter(Boolean);
     if (list.length) attrs.push(`members="${list.join('、')}"`);
-    return `<phone ${attrs.join(' ')}>\n${lines.map(formatLine).join('\n')}\n</phone>`;
+    // lines 里可以直接放写好的一行字（系统提示）
+    return `<phone ${attrs.join(' ')}>\n${lines.map((l) => (typeof l === 'string' ? l : formatLine(l))).join('\n')}\n</phone>`;
 }
 
 /**
