@@ -201,7 +201,7 @@ export function locatePost(body, postIndex, ref) {
  * - [识图：……] 是模型看了 user 配的图之后写的描述，按顺序收进 seen
  * @returns {{likes: string[], comments: {sender: string, to: string, text: string, open?: boolean}[], seen: string[], dropped: number}}
  */
-export function parseFeedReply(raw, { meNames = [ME], partial = false, maxComments = 6 } = {}) {
+export function parseFeedReply(raw, { meNames = [ME], partial = false, maxComments = 6, excluded = new Set() } = {}) {
     const me = new Set(meNames.filter(Boolean));
     const rows = stripWrappers(raw).split(/\r?\n/);
     const tailOpen = partial && rows.length > 0 && !/\n\s*$/.test(String(raw ?? ''));
@@ -209,6 +209,7 @@ export function parseFeedReply(raw, { meNames = [ME], partial = false, maxCommen
     const comments = [];
     const seen = [];
     let dropped = 0;
+    let hidden = 0;
     rows.forEach((raw_, i) => {
         const row = raw_.trim();
         if (!row) return;
@@ -219,6 +220,7 @@ export function parseFeedReply(raw, { meNames = [ME], partial = false, maxCommen
             if (last) return;
             for (const name of splitNames(liked[1])) {
                 if (me.has(name)) dropped++;
+                else if (excluded.has(name)) hidden++;
                 else if (!likes.includes(name)) likes.push(name);
             }
             return;
@@ -235,13 +237,17 @@ export function parseFeedReply(raw, { meNames = [ME], partial = false, maxCommen
             dropped++;
             return;
         }
+        if (excluded.has(who.sender) || excluded.has(who.to)) {
+            hidden++;
+            return;
+        }
         // 评论里发不了图：模型硬写了图片就只留描述
         const image = parseImage(line.text);
         const text = sanitizeText(image ? `[图片] ${image.desc}` : line.text);
         if (!text) return;
         comments.push({ sender: who.sender, to: me.has(who.to) ? ME : who.to, text, ...(last ? { open: true } : {}) });
     });
-    return { likes, comments: comments.slice(0, maxComments), seen, dropped };
+    return { likes, comments: comments.slice(0, maxComments), seen, dropped, ...(hidden ? { hidden } : {}) };
 }
 
 /**

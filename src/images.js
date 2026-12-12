@@ -140,6 +140,7 @@ async function viaCustom(settings, prompt, signal) {
         }
     }
     if (!base64) throw new Error('接口没有返回图片');
+    signal?.throwIfAborted?.();
     return await saveToTavern(base64);
 }
 
@@ -212,9 +213,11 @@ async function viaAtelier(settings, prompt, references, signal) {
         ratio: settings.atelierRatio || undefined,
         quality: settings.atelierQuality?.trim() || undefined,
         referenceSets: references.map((r) => r.set),
+        ...(atelier.supportsReferenceLimits ? { referenceLimits: references.map((r) => r.count) } : {}),
         preset: preset || undefined,
         signal,
     });
+    signal?.throwIfAborted?.();
     const image = result?.images?.[0];
     if (!(image?.bytes instanceof Uint8Array) || !image.bytes.length) throw new Error('画笺没有返回图片');
     const url = await saveToTavern(bytesToBase64(image.bytes));
@@ -239,7 +242,7 @@ export function buildImagePrompt(desc, sender = '') {
     const looks = activeLooks(fill);
     // 垫图只有画笺那条路能带
     const references = settings.imageSource === 'atelier' && getAtelier() && atelierTakesReferences(settings)
-        ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets())
+        ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets(), !!getAtelier().supportsReferenceLimits)
         : [];
     return { prompt: composeImagePrompt(desc, { sender, style: fill(settings.imageStyle), looks, references }), references };
 }

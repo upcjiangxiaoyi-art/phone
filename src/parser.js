@@ -305,8 +305,11 @@ export function systemText(text) {
  * @returns {{kind: 'block'|'unblock'|'delete'|'accept'|'request'|'rejected'|'notFriend', by: 'me'|'them'|'', note: string} | null}
  */
 export function parseRelation(text) {
-    const s = systemText(text);
-    if (s === null) return null;
+    const raw = systemText(text);
+    if (raw === null) return null;
+    // 验证留言里的「请通过」「别拒收」不构成系统操作。
+    const cut = raw.search(/[:：]/);
+    const s = cut < 0 ? raw : raw.slice(0, cut);
     if (/拒收/.test(s)) return { kind: 'rejected', by: '', note: '' };
     if (/(好友|朋友)验证/.test(s) && /不是/.test(s)) return { kind: 'notFriend', by: '', note: '' };
     const by = /^我/.test(s) ? 'me' : (/^对方/.test(s) ? 'them' : '');
@@ -314,8 +317,7 @@ export function parseRelation(text) {
     if (/(好友|朋友)(申请|验证)/.test(s)) {
         if (/不通过|没通过|没有通过|拒绝|忽略/.test(s)) return null;
         if (/通过|同意|接受/.test(s)) return { kind: 'accept', by, note: '' };
-        const cut = s.search(/[:：]/);
-        return { kind: 'request', by, note: cut < 0 ? '' : s.slice(cut + 1).trim() };
+        return { kind: 'request', by, note: cut < 0 ? '' : raw.slice(cut + 1).trim() };
     }
     if (/黑名单|拉黑/.test(s)) return { kind: /移出|解除|取消|放出/.test(s) ? 'unblock' : 'block', by, note: '' };
     if (/删除|删掉|删了/.test(s)) return { kind: 'delete', by, note: '' };
@@ -354,26 +356,74 @@ export function relationView(st) {
     return 'normal';
 }
 
-/**
- * 某个联系人现在的关系：把最近这些楼里同一个人、同一个 app 的手机对话按先后接起来看。
- * @param {{mes: string}[]} chat 整段聊天
- * @param {number} mesId 看到哪一楼为止（含）
- * @param {{contact: string, app: string, userName?: string, blockIndex?: number, lookBack?: number}} thread
- *   blockIndex：mesId 那一楼只看到第几个块为止（含）；不给就是整楼
- */
-export function relationAt(chat, mesId, { contact, app, userName = '', blockIndex = Infinity, lookBack = 80 }) {
+/** 有失败提示的那一条保留在本地界面，永远不当作已送达。 */
+function failedAt(lines, i) {
+    const next = lines[i + 1];
+    return next?.type === 'note' && ['rejected', 'notFriend'].includes(parseRelation(next.text)?.kind);
+}
+
+export function deliveredLines(lines) {
+    return lines.filter((line, i) => line.type === 'msg'
+        ? !failedAt(lines, i)
+        : !['rejected', 'notFriend'].includes(parseRelation(line.text)?.kind));
+}
+
+/** 兼容没有 members 的旧群聊。新回复不能靠写错名字把私聊变成群聊。 */
+export function participants(block, lines, userName) {
+    const speakers = [...new Set(lines.filter((l) => l.type === 'msg' && !isMine(l, block, userName)).map((l) => l.sender))];
+    const declared = block.members.filter((name) => name !== ME && name !== userName);
+    const group = block.members.length > 0 || speakers.length > 1;
+    return { group, speakers, members: group ? (declared.length ? declared : speakers) : [] };
+}
+
+// 只缓存每楼解析结果。按当前 chat 的顺序读取，所以删楼、编辑、切卡、切 swipe 都不用维护另一份存档。
+const floorCache = new WeakMap();
+function indexedFloor(message, userName) {
+    const text = message?.mes;
+    if (!text || typeof text !== 'string') return [];
+    const cached = floorCache.get(message);
+    if (cached?.text === text && cached.userName === userName) return cached.entries;
+    const entries = [];
+    if (mayHaveBlocks(text)) {
+        for (const block of findPhoneBlocks(text)) {
+            if (block.screen || isFeedBlock(block) || !block.contact || !isUserOwner(block.owner, userName)) continue;
+            const lines = parseLines(block.body);
+            const { group, members } = participants(block, lines, userName);
+            const events = group ? [] : lines.filter(l => l.type === 'note' && parseRelation(l.text));
+            entries.push({ contact: block.contact, app: block.app, index: block.index, group, members, events });
+        }
+    }
+    floorCache.set(message, { text, userName, entries });
+    return entries;
+}
+
+/** 同一应用、同一个人的关系追溯至当前分支开头。指定楼层和块之后的事件不提前生效。 */
+export function relationAt(chat, mesId, { contact, app, userName = '', blockIndex = Infinity, lookBack = Infinity }) {
     const lines = [];
     for (let i = Math.max(0, mesId - lookBack); i <= mesId; i++) {
-        const text = chat?.[i]?.mes ?? '';
-        // 绝大多数楼层里没有这类提示，不用细看
-        if (!text.includes('系统')) continue;
-        for (const b of findPhoneBlocks(text)) {
-            if (i === mesId && b.index > blockIndex) break;
-            if (b.screen || isFeedBlock(b) || b.members.length || b.contact !== contact || b.app !== app || !isUserOwner(b.owner, userName)) continue;
-            if (b.body.includes('系统')) lines.push(...parseLines(b.body).filter((l) => l.type === 'note'));
+        for (const entry of indexedFloor(chat?.[i], userName)) {
+            if (i === mesId && entry.index > blockIndex) break;
+            if (entry.app === app && entry.contact === contact) lines.push(...entry.events);
         }
     }
     return relationState(lines);
+}
+
+/** 朋友圈跟微信好友关系走，QQ 空间跟 QQ 走。公开平台之间不互相套用黑名单。 */
+export function feedExclusions(chat, mesId, block, userName) {
+    const platform = /朋友圈|moments/i.test(block.app) ? '微信' : /qq\s*空间|qzone|^空间$|^说说$/i.test(block.app) ? 'QQ' : block.app;
+    const events = new Map();
+    for (let i = 0; i <= mesId; i++) {
+        for (const item of indexedFloor(chat[i], userName)) {
+            if (i === mesId && item.index > block.index) break;
+            if (!item.events.length || item.app !== platform) continue;
+            if (!events.has(item.contact)) events.set(item.contact, []);
+            events.get(item.contact).push(...item.events);
+        }
+    }
+    const excluded = new Set();
+    for (const [name, lines] of events) if (relationState(lines).view !== 'normal') excluded.add(name);
+    return excluded;
 }
 
 const RELATION_ACTS = [
@@ -575,7 +625,7 @@ export function settleMine(text, blockIndex, action, mine) {
     const block = findPhoneBlocks(text)[blockIndex];
     if (!block) return null;
     const lines = parseLines(block.body);
-    const pending = (kind) => lines.findLastIndex((l) => l.card?.kind === kind && !l.card.state && mine(l));
+    const pending = (kind) => lines.findLastIndex((l, i) => l.card?.kind === kind && !l.card.state && mine(l) && !failedAt(lines, i));
     const stateOf = { transfer: action === 'return' ? '已退还' : '已收款', redpacket: '已领取' };
     const kinds = action === 'open' ? ['redpacket', 'transfer'] : ['transfer', 'redpacket'];
     for (const kind of kinds) {
@@ -592,7 +642,9 @@ export function settleMine(text, blockIndex, action, mine) {
  */
 export function locateBlock(text, blockIndex, ref) {
     const blocks = findPhoneBlocks(text);
-    const same = (b) => b && b.contact === ref.contact && b.app === ref.app;
+    const same = (b) => b && b.contact === ref.contact && b.app === ref.app && (ref.owner === undefined || b.owner === ref.owner)
+        && (ref.screen === undefined || b.screen === ref.screen)
+        && (!ref.members || JSON.stringify(b.members) === JSON.stringify(ref.members));
     if (same(blocks[blockIndex])) return blocks[blockIndex];
     return blocks.find(same) ?? null;
 }
@@ -661,7 +713,7 @@ export function stripWrappers(raw) {
  * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
  * - [识图：……] 是模型看了 user 发的图之后写的描述，也不算消息，按顺序收进 seen
  */
-export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false } = {}) {
+export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null } = {}) {
     const me = new Set(meNames.filter(Boolean));
     const rows = stripWrappers(raw).split(/\r?\n/);
     // 流式时最后一行可能还没写完，单独标出来给界面用
@@ -675,18 +727,22 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     let clock = base;
     // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
     let speaker = contact || '对方';
+    const allowed = allowedSenders && new Set(allowedSenders);
+    let ignoring = false;
     rows.forEach((row, i) => {
         const parsed = parseLine(row);
         if (!parsed) return;
         let line;
         if (parsed.type === 'msg') {
-            if (me.has(parsed.sender)) {
+            ignoring = me.has(parsed.sender) || (allowed && !allowed.has(parsed.sender));
+            if (ignoring) {
                 dropped++;
                 return;
             }
             speaker = parsed.sender;
             line = { type: 'msg', time: parsed.time, sender: parsed.sender, text: sanitizeText(parsed.text) };
         } else {
+            if (ignoring && allowed) return;
             // 流式途中还没写到冒号的半行，比如 "[22:59] 斯长"，先不显示
             if (partial && tailOpen && i === rows.length - 1 && /^[[【]/.test(parsed.text)) return;
             line = { type: 'msg', time: '', sender: speaker, text: sanitizeText(parsed.text) };
@@ -779,17 +835,17 @@ export function buildPhoneBlock({ app, contact, members = [], lines }) {
 
 /**
  * 这段聊天里 user 的手机上出现过的联系人和群，最近聊过的排前面。
- * @param {string[]} texts 各楼正文，按楼层顺序
- * @returns {{contact: string, app: string, members: string[]}[]}
+ * @param {Array<string|{mes:string}>} texts 各楼正文或酒馆消息（后者可复用索引）
  */
 export function knownContacts(texts, userName, limit = 8) {
     const seen = new Map();
     for (let i = texts.length - 1; i >= 0 && seen.size < limit; i--) {
-        const blocks = findPhoneBlocks(texts[i]);
-        for (let j = blocks.length - 1; j >= 0 && seen.size < limit; j--) {
-            const b = blocks[j];
-            if (!isUserOwner(b.owner, userName) || !b.contact || isFeedBlock(b) || seen.has(b.contact)) continue;
-            seen.set(b.contact, { contact: b.contact, app: b.app, members: b.members });
+        const item = texts[i];
+        const entries = indexedFloor(typeof item === 'string' ? { mes: item } : item, userName);
+        for (let j = entries.length - 1; j >= 0 && seen.size < limit; j--) {
+            const { app, contact, members } = entries[j];
+            const key = JSON.stringify([app, contact]);
+            if (!seen.has(key)) seen.set(key, { contact, app, members: [...members] });
         }
     }
     return [...seen.values()];

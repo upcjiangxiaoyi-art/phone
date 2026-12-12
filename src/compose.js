@@ -63,15 +63,16 @@ export function mergeLooks(...lists) {
  * 画面里的人各自垫哪组参考图、实际能带几张。按人物顺序排，总共最多 MAX_REFERENCES 张，同一组不重复带。
  * @param {{name: string, ref: string}[]} hits matchLooks 的结果
  * @param {{sets?: {id: string, count: number, useReferences?: boolean}[], character?: string}} overview 画笺的参考图组清单
+ * @param {boolean} balanced 画笺支持逐组限张时才按轮分配
  * @returns {{name: string, set: string, count: number}[]} set 是发给画笺的那个值（组 id 或 'character'）
  */
-export function planReferences(hits, overview) {
+export function planReferences(hits, overview, balanced = false) {
     const sets = Array.isArray(overview?.sets) ? overview.sets : [];
     const used = new Set();
     const plan = [];
     let left = MAX_REFERENCES;
     for (const hit of Array.isArray(hits) ? hits : []) {
-        if (!hit?.ref || left <= 0) continue;
+        if (!hit?.ref || left <= 0 || plan.length >= MAX_REFERENCES) continue;
         const follow = hit.ref === 'character';
         const set = sets.find((s) => s.id === (follow ? overview?.character : hit.ref));
         // 「跟随角色卡」照画笺那组的「自动带上」开关走；点名的组不看开关
@@ -79,8 +80,22 @@ export function planReferences(hits, overview) {
         const count = Math.min(Number(set.count) || 0, left);
         if (count <= 0) continue;
         used.add(set.id);
-        left -= count;
+        if (!balanced) left -= count;
         plan.push({ name: hit.name, set: hit.ref, count });
+    }
+    if (balanced && plan.length > 1) {
+        // 分轮分配，再按原人物顺序提交成组的图，保证提示词编号对应实际位置。
+        const limits = plan.map(entry => entry.count);
+        plan.forEach(entry => { entry.count = 0; });
+        let remaining = MAX_REFERENCES;
+        for (let round = 0; round < MAX_REFERENCES && remaining; round++) {
+            for (const [i, entry] of plan.entries()) {
+                if (remaining && entry.count < limits[i]) {
+                    entry.count++;
+                    remaining--;
+                }
+            }
+        }
     }
     return plan;
 }

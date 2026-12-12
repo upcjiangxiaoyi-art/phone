@@ -2,7 +2,7 @@
 
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
-import { ME, UNSEEN, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
+import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
 import { activeLooks } from './looks.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
@@ -31,13 +31,34 @@ function section(tag, body) {
     return s ? `<${tag}>\n${s}\n</${tag}>` : '';
 }
 
-async function collectWorldInfo(ctx, upto, fields) {
+// 世界书关键词扫描与最近剧情共用可见范围，避免他人的私聊从世界书触发词绕回。
+function visibleStory(src, target, userName, current = false) {
+    if (!target || !mayHaveBlocks(src)) return src;
+    return replaceBlocks(src, b => {
+        if (b.screen) return ['weibo', 'hot', 'xhs', 'forum', 'douyin', 'douban'].includes(b.screen)
+            ? src.slice(b.start, b.end) : '';
+        if (!isUserOwner(b.owner, userName)) return '';
+        if (current && b.index === target.index) return isFeedBlock(b)
+            ? '（{{user}} 在这时拿起手机刷' + b.app + '，看到的内容见下方）'
+            : '（{{user}} 在这时拿起手机，用' + b.app + '和' + (b.contact || '对方') + '聊天，内容见下方线程）';
+        if (isFeedBlock(target) || isFeedBlock(b) || !b.contact || b.app !== target.app) return '';
+        const lines = deliveredLines(parseLines(b.body));
+        const other = participants(b, lines, userName);
+        const same = other.group === target.group && b.contact === target.contact;
+        const shared = !target.group && other.group && other.members.includes(target.contact);
+        if (!same && !shared) return '';
+        return src.slice(b.start, b.bodyStart) + '\n' + lines.map(l => l.type === 'msg' ? formatLine(l) : l.text).join('\n') +
+            '\n' + src.slice(b.bodyEnd, b.end);
+    });
+}
+
+async function collectWorldInfo(ctx, upto, fields, target) {
     if (typeof ctx.getWorldInfoPrompt !== 'function') return '';
     try {
         const scan = ctx.chat
             .slice(0, upto + 1)
             .filter((m) => m && !m.is_system)
-            .map((m) => m.mes)
+            .map((m) => stripImageUrls(visibleStory(m.mes, target, ctx.name1)))
             .reverse();
         const result = await ctx.getWorldInfoPrompt(scan, ctx.maxContext, true, {
             personaDescription: fields.persona ?? '',
@@ -63,11 +84,7 @@ function recentStory(ctx, mesId, block, count) {
         if (!m || m.is_system) continue;
         const src = m.mes ?? '';
         // 本线程单独给，原位置只留一句说明
-        const text = (i === mesId
-            ? replaceBlocks(src, (b) => (b.index === block.index
-                ? (isFeedBlock(b) ? `（{{user}} 在这时拿起手机刷${b.app}，看到的内容见下方）` : `（{{user}} 在这时拿起手机，用${b.app}和${b.contact || '对方'}聊天，内容见下方线程）`)
-                : src.slice(b.start, b.end)))
-            : src).trim();
+        const text = visibleStory(src, block, ctx.name1, i === mesId).trim();
         if (text) parts.unshift(`${m.name}：${stripImageUrls(text)}`);
     }
     return parts.join('\n\n');
@@ -94,7 +111,7 @@ export async function buildMessages(mesId, blockIndex) {
     const message = ctx.chat[mesId];
     const block = findPhoneBlocks(message?.mes)[blockIndex];
     if (!block) throw new Error('找不到这段手机对话，可能正文被改过了');
-    const lines = parseLines(block.body);
+    const lines = deliveredLines(parseLines(block.body));
     const contact = block.contact || '对方';
 
     const fill = (text) => ctx.substituteParams(
@@ -103,10 +120,9 @@ export async function buildMessages(mesId, blockIndex) {
     const fields = ctx.getCharacterCardFields?.() ?? {};
 
     // 群聊：标签里给了成员名单，或者线程里已经有两个以上的人说过话
-    const speakers = [...new Set(lines.filter((l) => l.type === 'msg' && !isMine(l, block, ctx.name1)).map((l) => l.sender))];
-    const members = block.members.filter((name) => name !== ME && name !== ctx.name1);
-    const group = block.members.length > 0 || speakers.length > 1;
-    const roster = [...new Set([...members, ...speakers])];
+    const { group, members: roster, speakers } = participants(block, lines, ctx.name1);
+    const allowedSenders = group ? roster : [contact];
+    const view = { ...block, group };
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
     let ruleNo = 6;
@@ -135,11 +151,11 @@ export async function buildMessages(mesId, blockIndex) {
         system.push(section('user设定', fields.persona && `名字：${ctx.name1}\n${fields.persona}`));
     }
     if (settings.includeWorldInfo) {
-        system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields)));
+        system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields, view)));
     }
 
     const thread = stripImageUrls(lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n'));
-    const lastMine = [...lines].reverse().find((l) => l.type === 'msg');
+    const lastMine = lines.findLast((l) => l.type === 'msg');
     // "我"发的图片里还没被看过的（最多带最近 3 张），这次附给模型看
     const photos = settings.visionEnabled
         ? lines.filter((l) => l.image?.desc === UNSEEN && isLocalImageUrl(l.image.url) && isMine(l, block, ctx.name1)).map((l) => l.image.url).slice(-3)
@@ -167,7 +183,7 @@ export async function buildMessages(mesId, blockIndex) {
         ask += `\n线程里"我"发的、写着"${UNSEEN}"的图片有 ${photos.length} 张，按先后顺序附在这条消息后面。先为每张图单独写一行 [识图：用一两句话客观描述图里看得到的内容]，再照常回消息；回的时候要像这个人真的在手机上看到了这张图一样。`;
     }
     const user = [
-        section('最近剧情', fill(recentStory(ctx, mesId, block, Number(settings.recentFloors) || 0))),
+        section('最近剧情', fill(recentStory(ctx, mesId, view, Number(settings.recentFloors) || 0))),
         section(`手机线程 app="${block.app}" 对方="${contact}"`, thread).replace(/<\/手机线程[^>]*>$/, '</手机线程>'),
         ask,
     ];
@@ -178,7 +194,8 @@ export async function buildMessages(mesId, blockIndex) {
         relation,
         allowCut,
         // 群名不是人：没写名字的行算最近说话的那个成员
-        replyAs: group ? (speakers.at(-1) ?? roster[0] ?? contact) : contact,
+        allowedSenders,
+        replyAs: group ? (speakers.findLast(name => roster.includes(name)) ?? roster[0] ?? contact) : contact,
         photos,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },
@@ -225,7 +242,7 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
         system.push(section('角色卡', card && `${ctx.name2 ? `角色名：${ctx.name2}\n` : ''}${card}`));
         system.push(section('user设定', fields.persona && `名字：${ctx.name1}\n${fields.persona}`));
     }
-    if (settings.includeWorldInfo) system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields)));
+    if (settings.includeWorldInfo) system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields, block)));
 
     const photos = settings.visionEnabled && mine
         ? post.images.filter((image) => image.desc === UNSEEN && isLocalImageUrl(image.url)).map((image) => image.url).slice(-3)
@@ -241,8 +258,10 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
     ].filter(Boolean).join('\n');
 
     // user 手机里聊过的人，给模型提个醒：谁是 user 的好友
-    const friends = knownContacts(ctx.chat.slice(0, mesId + 1).map((m) => m.mes), ctx.name1, 12).filter((c) => !c.members.length).map((c) => c.contact);
-    if (ctx.name2 && !ctx.groupId && !friends.includes(ctx.name2)) friends.unshift(ctx.name2);
+    const excluded = feedExclusions(ctx.chat, mesId, block, ctx.name1);
+    const friends = [...new Set(knownContacts(ctx.chat.slice(0, mesId + 1), ctx.name1, 12)
+        .filter(c => !c.members.length && !excluded.has(c.contact)).map(c => c.contact))];
+    if (ctx.name2 && !excluded.has(ctx.name2) && !ctx.groupId && !friends.includes(ctx.name2)) friends.unshift(ctx.name2);
     const lastComment = post.comments.at(-1);
     let ask;
     if (lastComment && isMe(lastComment.sender)) {
@@ -266,6 +285,7 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
     return {
         block,
         post,
+        excluded,
         photos,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },

@@ -3,16 +3,16 @@
 
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
-import { addComments, addLikes, buildFeedBlock, feedImages, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
+import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { activeLooks } from './src/looks.js';
-import { askCompose, askMoment, importQuickReplies, replyMode } from './src/outbox.js';
+import { askCompose, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, setImageUrl, settleMine, settleRelationReply, splitMembers,
+    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
-import { screenImages } from './src/screens.js';
+import { blockImages, imageTarget, writeImage } from './src/image-slots.js';
 import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
 
 const LOG = '[互动手机]';
@@ -34,38 +34,68 @@ function commit(message, text) {
     }
 }
 
-/** 一个手机块里所有的图片和发图的人：聊天是一条条图片消息，朋友圈是动态的配图，屏幕是 [Pic|描述]。 */
-function blockImages(block) {
-    if (!block) return [];
-    if (block.screen) return screenImages(block.screen, block.body);
-    if (isFeedBlock(block)) return feedImages(block.body);
-    return parseLines(block.body).filter((l) => l.image).map((l) => ({ ...l.image, sender: l.sender }));
+/** 同一段聊天内的后台存档依序写入。失败只重试存档，不重新发消息或付费生成。 */
+const saves = new WeakMap();
+function saveChanges(message) {
+    const { chat } = getContext();
+    const previous = saves.get(chat) ?? Promise.resolve();
+    const pending = previous.then(async () => {
+        const ctx = getContext();
+        if (!ctx.chat.includes(message)) return;
+        try {
+            await ctx.saveChat();
+            return true;
+        } catch (err) {
+            console.error(LOG, '保存聊天失败', err);
+            if (getContext().chat.includes(message)) {
+                globalThis.toastr?.error('当前页面的改动还没保存。点此重试保存，先别刷新或切换聊天。', '互动手机', {
+                    timeOut: 0,
+                    extendedTimeOut: 0,
+                    closeButton: true,
+                    onclick: async () => {
+                        if (!getContext().chat.includes(message)) return;
+                        if (await saveChanges(message)) notify('success', '聊天已保存');
+                    },
+                });
+            }
+        }
+    });
+    saves.set(chat, pending);
+    return pending;
 }
 
-/**
- * 给一条 [图片：描述] 消息生成图片，成功后把本地地址补回正文。
- * 不挡输入框：图片慢慢出，聊天照常继续。
- */
-async function requestImage(message, blockIndex, desc) {
+/** 对话和动态只在原来的最新楼接收回复，图片可以补到旧楼，但不能跨分支。 */
+function stillLive(message, swipe) {
+    return getContext().chat.at(-1) === message && message.swipe_id === swipe && getSettings().enabled;
+}
+
+async function requestImage(message, blockIndex, desc, slot) {
+    const ref = imageTarget(message, blockIndex, desc, slot);
+    if (!ref || !getSettings().enabled || !getSettings().imageEnabled) return;
     const st = blockState(message, blockIndex);
-    if (st.images.get(desc)?.pending) return;
-    st.images.set(desc, { pending: true, error: '' });
+    if (st.images.get(ref.at)?.pending) return;
+    const controller = new AbortController();
+    controllers.add(controller);
+    st.images.set(ref.at, { pending: true, controller });
     refreshPanel(message, blockIndex);
     try {
-        // 是谁发的这张图：自拍时要带上这个人的长相
-        const owner = blockImages(findPhoneBlocks(message.mes)[blockIndex]).find((image) => image.desc === desc);
-        const { url } = await generateImage(desc, { sender: owner?.sender === ME ? getContext().name1 : owner?.sender ?? '' });
-        if (getContext().chat.indexOf(message) < 0) return;
-        const next = setImageUrl(message.mes, blockIndex, desc, url);
-        if (next === null) throw new Error('正文被改过，找不到这条图片消息了');
+        const sender = ref.image.sender === ME ? getContext().name1 : ref.image.sender;
+        const { url } = await generateImage(desc, { sender, signal: controller.signal });
+        if (controller.signal.aborted || !getContext().chat.includes(message)) return;
+        const next = writeImage(message, ref, url);
+        if (next === null) throw new Error('原来的图片位置或分支已改变，未写入');
         commit(message, next);
-        st.images.delete(desc);
+        st.images.delete(ref.at);
         refreshPanel(message, blockIndex);
-        await getContext().saveChat();
+        await saveChanges(message);
     } catch (err) {
-        st.images.set(desc, { pending: false, error: String(err?.message ?? err) });
+        if (controller.signal.aborted) return;
+        st.images.set(ref.at, { pending: false, error: String(err?.message ?? err) });
         console.error(LOG, '生图失败', err);
         refreshPanel(message, blockIndex);
+    } finally {
+        controllers.delete(controller);
+        if (st.images.get(ref.at)?.controller === controller) st.images.delete(ref.at);
     }
 }
 
@@ -90,15 +120,15 @@ function autoImages(mesId) {
     let left = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
     for (const block of findPhoneBlocks(message.mes)) {
         const all = blockImages(block);
-        for (const image of block.screen ? all : all.slice(0, 1)) {
+        for (const [slot, image] of (block.screen ? all : all.slice(0, 1)).entries()) {
             if (left <= 0) break;
             if (image.url) continue;
             // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
-            const key = `${message.swipe_id ?? 0}:${block.index}:${image.desc}`;
+            const key = `${message.swipe_id ?? 0}:${block.index}:${slot}:${image.desc}`;
             if (tried.has(key)) continue;
             tried.add(key);
             left--;
-            requestImage(message, block.index, image.desc);
+            requestImage(message, block.index, image.desc, slot);
         }
     }
 }
@@ -128,7 +158,8 @@ async function zoomImage(src, desc, caption = '') {
  */
 async function requestReply(message, blockIndex, earlierSave) {
     const st = blockState(message, blockIndex);
-    if (st.pending) return;
+    const swipe = message.swipe_id;
+    if (st.pending || !stillLive(message, swipe)) return;
     const controller = new AbortController();
     controllers.add(controller);
     st.pending = controller;
@@ -154,8 +185,8 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, photos: attached, relation, allowCut } = await buildMessages(mesId, blockIndex);
-        const replyOptions = { contact: replyAs, meNames: [ME, ctx.name1], threadLines: lines };
+        const { messages, block, lines, replyAs, allowedSenders, photos: attached, relation, allowCut } = await buildMessages(mesId, blockIndex);
+        const replyOptions = { contact: replyAs, allowedSenders, meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
             withPhotos = true;
@@ -164,6 +195,7 @@ async function requestReply(message, blockIndex, earlierSave) {
             last.content = [{ type: 'text', text: last.content }, ...urls.map((url) => ({ type: 'image_url', image_url: { url } }))];
         }
 
+        if (controller.signal.aborted || !stillLive(message, swipe)) return;
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
@@ -174,7 +206,7 @@ async function requestReply(message, blockIndex, earlierSave) {
                 });
             },
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !stillLive(message, swipe)) return;
 
         const parsed = parseReply(raw, replyOptions);
         const { dropped, actions, seen } = parsed;
@@ -183,12 +215,12 @@ async function requestReply(message, blockIndex, earlierSave) {
         const reply = entries.filter((e) => typeof e !== 'string');
         // 只回了一个 [收款] 也算数：对方收了钱没说话；对方不理（没通过申请、没来加好友）也是正常结果
         if (!entries.length && !actions.length && !seen.length && !quiet) {
-            throw new Error(dropped ? '模型只替"我"写了消息，已丢弃' : '模型没有返回可用的消息');
+            throw new Error(dropped ? '回复里的发言人不属于这段对话，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
         if (getContext().chat.indexOf(message) < 0) return;
         const target = locateBlock(message.mes, blockIndex, block);
-        if (!target) throw new Error('正文被改过，找不到这段对话了');
+        if (!target || target.index !== blockIndex) throw new Error('正文被改过，找不到这段对话了');
         // 对方收下 / 退还了"我"发的转账、红包：先记在那条卡片上，再接新消息
         let text = message.mes;
         const mineLine = (l) => l.sender === ME || l.sender === ctx.name1;
@@ -200,7 +232,10 @@ async function requestReply(message, blockIndex, earlierSave) {
         commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
         written = true;
         // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
-        if (getSettings().imageEnabled) photos = reply.filter((l) => l.image).slice(0, 1).map((l) => ({ index: target.index, desc: l.image.desc }));
+        const firstPhoto = reply.find(l => l.image);
+        if (getSettings().imageEnabled && firstPhoto) {
+            photos = [{ index: target.index, desc: firstPhoto.image.desc, slot: blockImages(target).length }];
+        }
     } catch (err) {
         if (err?.name !== 'AbortError') {
             st.error = String(err?.message ?? err) + (withPhotos ? '（这次带了你发的图片：回短信的模型要能看图，不能的话到设置里关掉「识图」）' : '');
@@ -211,10 +246,10 @@ async function requestReply(message, blockIndex, earlierSave) {
         release();
     }
 
-    for (const photo of photos) requestImage(message, photo.index, photo.desc);
+    for (const photo of photos) requestImage(message, photo.index, photo.desc, photo.slot);
     if (written) {
         await earlierSave;
-        if (getContext().chat.indexOf(message) >= 0) await getContext().saveChat();
+        if (getContext().chat.includes(message)) await saveChanges(message);
     }
 }
 
@@ -287,7 +322,7 @@ function onTyping(message, blockIndex) {
  * @param {object} [opts]
  * @param {boolean} [opts.now] 不等 user 接着发，马上让对方回（从弹窗、命令发出来的）
  */
-async function onSend(message, blockIndex, input, { now = false } = {}) {
+function onSend(message, blockIndex, input, { now = false } = {}) {
     const ctx = getContext();
     const mesId = ctx.chat.indexOf(message);
     const block = findPhoneBlocks(message.mes)[blockIndex];
@@ -300,6 +335,7 @@ async function onSend(message, blockIndex, input, { now = false } = {}) {
         syncLiveFloor();
         return;
     }
+    if (block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1) || blockState(message, blockIndex).pending) return false;
     // input 是输入框里的字；也可以直接给已经拼好的"我"行（发图片时用）
     const mine = Array.isArray(input) ? input : buildMyLines(input, parseLines(block.body));
     if (!mine.length) return;
@@ -316,31 +352,23 @@ async function onSend(message, blockIndex, input, { now = false } = {}) {
     if (relation && relation.view !== 'normal') {
         cancelWait(blockState(message, blockIndex));
         refreshPanel(message, blockIndex);
-        try {
-            await ctx.saveChat();
-        } catch (err) {
-            console.error(LOG, '保存聊天失败', err);
-            notify('error', '消息已写进正文，但保存聊天失败');
-        }
-        return;
+        saveChanges(message);
+        return true;
     }
-    // 先把"我"这行存下来，同时就去请求回复，不让存档拖慢"对方正在输入"
-    const saved = Promise.resolve(ctx.saveChat()).catch((err) => {
-        console.error(LOG, '保存聊天失败', err);
-        notify('error', '消息已写进正文，但保存聊天失败');
-    });
+    const saved = saveChanges(message);
     if (now) {
         cancelWait(blockState(message, blockIndex));
-        await requestReply(message, blockIndex, saved);
+        requestReply(message, blockIndex, saved);
     } else {
-        await scheduleReply(message, blockIndex, saved);
+        scheduleReply(message, blockIndex, saved);
     }
+    return true;
 }
 
 /** 这段对话里两个人现在的关系（拉黑 / 删除）；群聊、别人的手机没有这回事，返回 null。 */
 function threadRelation(mesId, block) {
     const ctx = getContext();
-    if (!block || block.screen || isFeedBlock(block) || block.members.length || !isUserOwner(block.owner, ctx.name1)) return null;
+    if (!block || block.screen || isFeedBlock(block) || participants(block, parseLines(block.body), ctx.name1).group || !isUserOwner(block.owner, ctx.name1)) return null;
     return relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
 }
 
@@ -391,10 +419,7 @@ async function onRelation(message, blockIndex, act, note = '') {
     commit(message, appendLines(message.mes, blockIndex, [mark]));
     st.error = '';
     refreshPanel(message, blockIndex);
-    const saved = Promise.resolve(ctx.saveChat()).catch((err) => {
-        console.error(LOG, '保存聊天失败', err);
-        notify('error', '已写进正文，但保存聊天失败');
-    });
+    const saved = saveChanges(message);
     if (reply) await requestReply(message, blockIndex, saved);
     else await saved;
 }
@@ -418,12 +443,7 @@ async function onCard(message, blockIndex, lineIndex, act) {
     if (next === null) return;
     commit(message, next);
     refreshPanel(message, blockIndex);
-    try {
-        await ctx.saveChat();
-    } catch (err) {
-        console.error(LOG, '保存聊天失败', err);
-        notify('error', '已经记在正文里，但保存聊天失败');
-    }
+    await saveChanges(message);
 }
 
 /**
@@ -437,16 +457,20 @@ async function onSendPhoto(message, blockIndex, file, caption) {
     const note = String(caption ?? '').trim();
     if (!vision && !note) throw new Error('没开识图时要写一句图片里是什么，对方只能靠这句话知道');
     if (ctx.chat.indexOf(message) !== ctx.chat.length - 1) throw new Error('只有最新一楼的手机可以发消息');
+    const swipe = message.swipe_id;
+    const before = findPhoneBlocks(message.mes)[blockIndex];
     const url = await saveUserPhoto(file);
     const block = findPhoneBlocks(message.mes)[blockIndex];
-    if (ctx.chat.indexOf(message) < 0 || !block) throw new Error('这段手机对话已经不在了，图片没发出去');
+    if (!stillLive(message, swipe) || !before || !block || locateBlock(message.mes, blockIndex, before)?.index !== blockIndex) {
+        throw new Error('对话或分支已改变，图片没发出去');
+    }
     const thread = parseLines(block.body);
     const base = lastTime(thread);
     const time = base ? addMinutes(base, 1) : '';
     const lines = [{ type: 'msg', time, sender: ME, text: formatImage(vision ? UNSEEN : note, url) }];
     if (vision && note) lines.push(...buildMyLines(note, thread));
     // 不等回复：图片一写进正文就算发出去了
-    onSend(message, blockIndex, lines);
+    if (!onSend(message, blockIndex, lines)) throw new Error('现在无法发送，图片仍在这里');
 }
 
 // ───────── 朋友圈 ─────────
@@ -475,16 +499,11 @@ async function onLike(message, blockIndex, postIndex) {
     if (next === null) return;
     commit(message, next);
     refreshPanel(message, blockIndex);
-    try {
-        await getContext().saveChat();
-    } catch (err) {
-        console.error(LOG, '保存聊天失败', err);
-        notify('error', '已经记在正文里，但保存聊天失败');
-    }
+    await saveChanges(message);
 }
 
 /** user 在一条动态下面写评论（to 不空就是回复某个人），写进正文后去请求别人的回应。 */
-async function onComment(message, blockIndex, postIndex, input, to) {
+function onComment(message, blockIndex, postIndex, input, to) {
     if (!liveFeed(message, blockIndex)) return;
     const text = sanitizeText(input);
     if (!text) return;
@@ -495,11 +514,9 @@ async function onComment(message, blockIndex, postIndex, input, to) {
     }
     commit(message, next);
     blockState(message, blockIndex).error = '';
-    const saved = Promise.resolve(getContext().saveChat()).catch((err) => {
-        console.error(LOG, '保存聊天失败', err);
-        notify('error', '评论已写进正文，但保存聊天失败');
-    });
-    await requestFeedReply(message, blockIndex, postIndex, saved);
+    const saved = saveChanges(message);
+    requestFeedReply(message, blockIndex, postIndex, saved);
+    return true;
 }
 
 /**
@@ -508,7 +525,8 @@ async function onComment(message, blockIndex, postIndex, input, to) {
  */
 async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
     const st = blockState(message, blockIndex);
-    if (st.pending) return;
+    const swipe = message.swipe_id;
+    if (st.pending || !stillLive(message, swipe)) return;
     const controller = new AbortController();
     controllers.add(controller);
     st.pending = controller;
@@ -534,14 +552,15 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, post, photos } = await buildFeedMessages(mesId, blockIndex, postIndex);
-        const options = { meNames: [ME, ctx.name1] };
+        const { messages, post, photos, excluded, block: original } = await buildFeedMessages(mesId, blockIndex, postIndex);
+        const options = { meNames: [ME, ctx.name1], excluded };
         if (photos.length) {
             withPhotos = true;
             const urls = await Promise.all(photos.map(photoDataUrl));
             const last = messages.at(-1);
             last.content = [{ type: 'text', text: last.content }, ...urls.map((url) => ({ type: 'image_url', image_url: { url } }))];
         }
+        if (controller.signal.aborted || !stillLive(message, swipe)) return;
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
@@ -552,15 +571,16 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
                 });
             },
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !stillLive(message, swipe)) return;
 
-        const { likes, comments, seen, dropped } = parseFeedReply(raw, options);
+        const { likes, comments, seen, dropped, hidden } = parseFeedReply(raw, options);
         if (!likes.length && !comments.length && !seen.length) {
+            if (hidden) return;
             throw new Error(dropped ? '模型只替"我"写了评论，已丢弃' : '模型没有返回可用的赞或评论');
         }
         if (getContext().chat.indexOf(message) < 0) return;
         const block = findPhoneBlocks(message.mes)[blockIndex];
-        const at = block && isFeedBlock(block) ? locatePost(block.body, postIndex, post) : -1;
+        const at = block && block.owner === original.owner && block.app === original.app && isFeedBlock(block) ? locatePost(block.body, postIndex, post) : -1;
         if (at < 0) throw new Error('正文被改过，找不到这条动态了');
         st.feedPost = at;
         let text = message.mes;
@@ -583,7 +603,7 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
     }
     if (written) {
         await earlierSave;
-        if (getContext().chat.indexOf(message) >= 0) await getContext().saveChat();
+        if (getContext().chat.includes(message)) await saveChanges(message);
     }
 }
 
@@ -595,7 +615,7 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
  * @param {string} [o.imageDesc] 没配照片时，让生图接口画一张的画面描述
  * @param {string} o.reply phone：好友们直接来点赞评论；story：交给主 AI 接着写；none：放进输入框
  */
-async function postMoment({ text, file, photoNote, imageDesc, location, reply, time, app, narration = '' }) {
+async function postMoment({ text, file, photoNote, imageDesc, location, reply, time, app, narration = '', draft }) {
     const ctx = getContext();
     const settings = getSettings();
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
@@ -606,12 +626,14 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
     const drawn = file ? '' : sanitizeText(imageDesc).replace(/[[\]【】]/g, ' ').trim();
     if (!said && !file && !drawn) throw new Error('还没写要发什么');
 
+    const origin = captureDraft(null);
     const images = [];
     if (file) {
         const vision = !!settings.visionEnabled;
         const note = sanitizeText(photoNote).replace(/[[\]【】]/g, ' ').trim();
         if (!vision && !note) throw new Error('没开识图时要写一句照片里是什么，好友只能靠这句话知道');
         images.push({ desc: vision ? UNSEEN : note, url: await saveUserPhoto(file) });
+        origin.check();
     } else if (drawn) {
         images.push({ desc: drawn });
     }
@@ -623,14 +645,7 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
     const block = lead ? `${lead}\n\n${feed}` : feed;
 
     if (mode === 'none') {
-        const box = document.querySelector('#send_textarea');
-        if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
-        const before = box.value.replace(/\s+$/, '');
-        box.value = `${before ? `${before}\n` : ''}${block}\n`;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-        box.focus();
-        box.setSelectionRange(box.value.length, box.value.length);
-        box.scrollTop = box.scrollHeight;
+        putInBox(block, draft);
         return;
     }
     const message = await postUserFloor(block);
@@ -657,6 +672,7 @@ async function momentCommand(args, value) {
         }
         // 没写内容：弹窗。输入框里已经打好的字是剧情正文，放在动态前面那一格；其实是动态的文字的话，弹窗里点一下对调
         const box = document.querySelector('#send_textarea');
+        const snapshot = captureDraft(box);
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
         const picked = await askMoment({
             text: '',
@@ -668,12 +684,10 @@ async function momentCommand(args, value) {
             canDraw: !!settings.imageEnabled,
         });
         if (!picked) return '';
-        // 弹窗里看过、点了发表的，输入框里那段就算用掉了
-        if (boxText) {
-            box.value = '';
-            box.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        await postMoment({ ...picked, ...common });
+        snapshot.check();
+        const draft = boxText ? snapshot : null;
+        await postMoment({ ...picked, ...common, draft });
+        draft?.clear();
     } catch (err) {
         notify('error', String(err?.message ?? err));
         console.error(LOG, '发朋友圈失败', err);
@@ -684,26 +698,32 @@ async function momentCommand(args, value) {
 /** 往聊天里加一条 user 楼层，不触发主 AI 生成。优先用酒馆自己的发送函数：头像、正则、事件都和手打的一样。 */
 async function postUserFloor(text) {
     const ctx = getContext();
+    const origin = captureDraft(null);
+    let tavern;
     try {
-        const tavern = await import('../../../../script.js');
-        if (typeof tavern.sendMessageAsUser === 'function') return await tavern.sendMessageAsUser(text, '');
+        tavern = await import('../../../../script.js');
     } catch (err) {
         console.warn(LOG, '用不了酒馆的发送函数，改成自己写楼层', err);
     }
+    origin.check();
+    // 发送函数本身失败时不再重复追加一楼。
+    if (typeof tavern?.sendMessageAsUser === 'function') return await tavern.sendMessageAsUser(text, '');
     const message = { name: ctx.name1, is_user: true, is_system: false, send_date: ctx.humanizedDateTime?.() ?? new Date().toISOString(), mes: text, extra: {} };
     ctx.chat.push(message);
     const mesId = ctx.chat.length - 1;
-    await ctx.saveChat();
-    await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_SENT, mesId);
+    await saveChanges(message);
+    if (!getContext().chat.includes(message)) throw new Error('已切换聊天');
+    const events = ctx.event_types ?? ctx.eventTypes;
+    await ctx.eventSource.emit(events.MESSAGE_SENT, mesId);
     ctx.addOneMessage(message);
-    await ctx.eventSource.emit(ctx.eventTypes.USER_MESSAGE_RENDERED, mesId);
+    await ctx.eventSource.emit(events.USER_MESSAGE_RENDERED, mesId);
     return message;
 }
 
 /** 这段聊天里能直接点的联系人：手机里聊过的人和群，再加上当前角色（群聊卡是各个成员）。 */
 function contactChoices() {
     const ctx = getContext();
-    const list = knownContacts(ctx.chat.map((m) => m.mes), ctx.name1);
+    const list = knownContacts(ctx.chat, ctx.name1);
     const names = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
@@ -719,7 +739,7 @@ function contactChoices() {
  * @param {object} o
  * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：不发出去，放进输入框让 user 接着写正文
  */
-async function startThread({ to, app, members = [], text, reply, time, narration = '' }) {
+async function startThread({ to, app, members = [], text, reply, time, narration = '', draft }) {
     const ctx = getContext();
     const settings = getSettings();
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
@@ -738,7 +758,7 @@ async function startThread({ to, app, members = [], text, reply, time, narration
     const live = (!lead && last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app))) || null;
     const useApp = live?.app || app || settings.composeApp || '微信';
     // 和这个人现在的关系（拉黑 / 删除），群聊没有
-    const relation = members.length || live?.members.length ? null : relationAt(ctx.chat, lastId, { contact, app: useApp, userName: ctx.name1 });
+    const relation = members.length || (live && participants(live, parseLines(live.body), ctx.name1).group) ? null : relationAt(ctx.chat, lastId, { contact, app: useApp, userName: ctx.name1 });
     // 对方收得到吗：被对方拉黑 / 删除着、或者我发的只是一条好友申请时，回短信的模型不用回这几句话
     let reachable = !relation || relation.view === 'normal';
 
@@ -778,14 +798,7 @@ async function startThread({ to, app, members = [], text, reply, time, narration
 
     // 先不回、自己接着写：不发出去，把这段手机消息放进输入框，user 接着写正文，自己点发送
     if (mode === 'none') {
-        const box = document.querySelector('#send_textarea');
-        if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
-        const before = box.value.replace(/\s+$/, '');
-        box.value = `${before ? `${before}\n` : ''}${withLead(freshBlock().text)}\n`;
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-        box.focus();
-        box.setSelectionRange(box.value.length, box.value.length);
-        box.scrollTop = box.scrollHeight;
+        putInBox(withLead(freshBlock().text), draft);
         return;
     }
 
@@ -794,13 +807,13 @@ async function startThread({ to, app, members = [], text, reply, time, narration
         if (relation?.view === 'blocked') throw new Error(`你把${contact}拉黑了，先在手机面板里点「解除拉黑」`);
         if (relation?.view === 'deleted') throw new Error(`你把${contact}删除了，先在手机面板里点「重新添加」`);
         if (mode === 'phone') {
-            onSend(last, live.index, text, { now: true });
+            if (!onSend(last, live.index, text, { now: true })) throw new Error('这次没有发出消息，草稿已保留');
             return;
         }
         const mine = buildMyLines(text, parseLines(live.body));
         if (!mine.length) throw new Error('还没写要说的话');
         commit(last, appendLines(last.mes, live.index, markUndelivered(mine, relation)));
-        await ctx.saveChat();
+        await saveChanges(last);
         rerender(lastId);
     } else {
         const fresh = freshBlock();
@@ -830,6 +843,7 @@ async function phoneCommand(args, value) {
         // 「发消息」：输入框里写的是剧情正文，先发出去，手机接在后面，要发的话在弹窗里写。
         // 指了发给谁、或者指了发哪种卡片的（「发给TA」「语音」「红包」……）：这些按钮就是把打好的字发出去用的，
         // 短短一句当成要发的内容，像旁白对白的才当正文。
+        const snapshot = captureDraft(box);
         const boxText = box instanceof HTMLTextAreaElement && !box.value.trimStart().startsWith('/') ? box.value.trim() : '';
         const fromBox = !text && !!boxText;
         const direct = !!arg(args?.to) || !!arg(args?.type);
@@ -849,7 +863,7 @@ async function phoneCommand(args, value) {
         const choices = contactChoices();
         // 弹窗里先替 user 选上最近聊过的那个人，要换再点
         const preset = to || !choices.length ? to : choices[0].contact;
-        const known = choices.find((c) => c.contact === preset);
+        const known = choices.find((c) => c.contact === preset && (!app || c.app === app));
         if (!app) app = known?.app ?? '';
         if (!members.length) members = known?.members ?? [];
         if (!to || !ready) {
@@ -865,11 +879,10 @@ async function phoneCommand(args, value) {
         } else {
             text = ready;
         }
-        if (fromBox) {
-            box.value = '';
-            box.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        await startThread({ to, app, members, text, reply, time: arg(args?.time), narration });
+        snapshot.check();
+        const draft = fromBox ? snapshot : null;
+        await startThread({ to, app, members, text, reply, time: arg(args?.time), narration, draft });
+        draft?.clear();
     } catch (err) {
         notify('error', String(err?.message ?? err));
         console.error(LOG, '主动发消息失败', err);
@@ -930,7 +943,8 @@ function rerender(mesId) {
 }
 
 function bindEvents() {
-    const { eventSource, event_types: ev } = getContext();
+    const { eventSource, event_types, eventTypes } = getContext();
+    const ev = event_types ?? eventTypes;
 
     eventSource.on(ev.CHAT_CHANGED, () => {
         abortAll();
@@ -942,14 +956,18 @@ function bindEvents() {
     eventSource.on(ev.MESSAGE_UPDATED, rerender);
     eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
         const message = getContext().chat[Number(mesId)];
-        if (message) resetFloorState(message);
+        if (message) resetFloorState(message, cancelWait);
         rerender(mesId);
     });
     eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
     // 主 AI 新写完一楼（含重 roll、滑出新的 swipe、继续）：里面的图片自动生成。开场白不算
     eventSource.on(ev.MESSAGE_RECEIVED, (mesId, type) => {
         if (type === 'first_message') return;
-        setTimeout(() => autoImages(Number(mesId)), 0);
+        const original = getContext().chat[Number(mesId)];
+        const swipe = original?.swipe_id;
+        setTimeout(() => {
+            if (original && stillLive(original, swipe)) autoImages(Number(mesId));
+        }, 0);
     });
     // 中途停止的流式消息不一定会再触发渲染事件，这里补一次
     eventSource.on(ev.GENERATION_STOPPED, () => {

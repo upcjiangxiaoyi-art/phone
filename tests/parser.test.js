@@ -369,6 +369,7 @@ test('主动发消息：联系人从聊天里找，最近的排前面，别人�
     assert.deepEqual(knownContacts(texts, 'User'), [
         { contact: '老妈', app: '短信', members: [] },
         { contact: '一家人', app: 'QQ', members: ['老妈', '老爸'] },
+        { contact: '老妈', app: '微信', members: [] },
     ]);
     assert.deepEqual(knownContacts(texts, 'User', 1).map((c) => c.contact), ['老妈']);
     assert.equal(recentPhoneTime(texts), '09:30');

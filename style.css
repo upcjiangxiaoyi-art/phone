@@ -2998,3 +2998,27 @@ img.stphone-zoom {
     background: var(--stphone-danger);
     color: #fff;
 }
+
+/* 手机触控区跟输入栏对齐，避免小字按钮挤在一起。 */
+@media (pointer: coarse) {
+    .stphone .stphone-plus,
+    .stphone .stphone-send,
+    .stphone .stphone-reply-now,
+    .stphone .stphone-retry,
+    .stphone .stphone-feed-stop,
+    .stphone .stphone-rel-act,
+    .stphone .stphone-post-act,
+    .stphone .stphone-tray-ok,
+    .stphone .stphone-tray-back,
+    .stphone-compose-chip.menu_button {
+        min-width: 44px;
+        min-height: 44px;
+        touch-action: manipulation;
+    }
+    .stphone .stphone-field,
+    .stphone-compose .text_pole { font-size: max(16px, 1em); }
+    .stphone-foot { gap: 6px; padding: 8px; }
+    .stphone .stphone-waiting { padding-inline: 5px; }
+    .stphone .stphone-post-meta { flex-wrap: wrap; }
+    .stphone-input-host { scroll-margin-block: 12px; }
+}

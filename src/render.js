@@ -22,11 +22,13 @@ export function blockState(message, blockIndex) {
 }
 
 /** 这一楼换了内容（滑到别的 swipe、重 roll）：停掉还在等的回复，丢掉草稿和报错。 */
-export function resetFloorState(message) {
+export function resetFloorState(message, cancelWait) {
     const floor = floorStates.get(message);
     if (!floor) return;
     for (const st of floor.values()) {
         st.pending?.abort();
+        for (const task of st.images.values()) task.controller?.abort();
+        cancelWait?.(st);
         // 还在等 user 说完的也不等了
         clearTimeout(st.waiting?.timer);
         st.waiting = null;
@@ -69,11 +71,14 @@ function isLatestFloor(mesId) {
  * 图片消息的气泡。有本地地址就显示图；没有就显示描述卡片，
  * 开了生图时点一下卡片可以（重新）生成。
  */
-function imageBubble(line, { st, pool, canGenerate }) {
+function imageBubble(line, images) {
+    const { st, pool, canGenerate } = images;
+    const slot = images.slot ?? 0;
+    images.slot = slot + 1;
     const { desc, url } = line.image;
     const box = el('div', 'stphone-bubble stphone-photo');
     const card = () => {
-        const state = st?.images.get(desc);
+        const state = st?.images.get(slot);
         box.classList.add('stphone-photo--empty');
         box.replaceChildren(el('div', 'stphone-photo-desc', `🖼 ${desc}`));
         let status = '';
@@ -82,7 +87,10 @@ function imageBubble(line, { st, pool, canGenerate }) {
         else if (canGenerate) status = '点这里生成图片';
         if (status) box.append(el('div', 'stphone-photo-status', status));
         if (state?.pending) box.classList.add('stphone-photo--pending');
-        else if (canGenerate) box.dataset.imgDesc = desc;
+        else if (canGenerate) {
+            box.dataset.imgDesc = desc;
+            box.dataset.imgSlot = String(slot);
+        }
     };
     if (!isLocalImageUrl(url)) {
         card();
@@ -447,6 +455,9 @@ textarea {
     -webkit-appearance: none;
     appearance: none;
 }
+@media (pointer: coarse) {
+    textarea { font-size: max(16px, 1em); min-height: 44px; }
+}
 textarea:focus {
     border-color: var(--stphone-accent);
 }
@@ -455,6 +466,32 @@ textarea::placeholder {
     opacity: 0.8;
 }
 `;
+
+// 只在软键盘挡住输入栏时挪动页面。输入框被重画移走时也要释放监听。
+function keepInputVisible(input) {
+    const viewport = window.visualViewport;
+    if (!viewport || !window.matchMedia('(pointer: coarse)').matches) return;
+    let frame = 0;
+    const clear = () => {
+        viewport.removeEventListener('resize', adjust);
+        cancelAnimationFrame(frame);
+    };
+    const adjust = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+            if (!input.isConnected || !input.matches(':focus')) return clear();
+            const rect = input.getBoundingClientRect();
+            if (rect.bottom > viewport.offsetTop + viewport.height - 8 || rect.top < viewport.offsetTop) {
+                input.scrollIntoView({ block: 'center', inline: 'nearest' });
+            }
+        });
+    };
+    input.addEventListener('focus', () => {
+        viewport.addEventListener('resize', adjust);
+        adjust();
+    });
+    input.addEventListener('blur', clear);
+}
 
 function autosize(input) {
     input.style.height = 'auto';
@@ -910,6 +947,8 @@ function buildFeedPanel(mesId, message, block) {
         const shadow = host.attachShadow({ mode: 'open' });
         const input = el('textarea', 'stphone-input');
         input.setAttribute('part', 'input');
+        input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
+        keepInputVisible(input);
         input.rows = 1;
         input.value = st.draft;
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
@@ -943,12 +982,12 @@ function buildFeedPanel(mesId, message, block) {
             const text = input.value;
             if (!text.trim()) return;
             const { post, to } = now.target;
+            if (!handlers.onComment(message, block.index, post, text, to)) return;
             input.value = '';
             now.draft = '';
             now.target = null;
             autosize(input);
             foot.hidden = true;
-            handlers.onComment(message, block.index, post, text, to);
         };
         input.addEventListener('input', () => {
             st.draft = input.value;
@@ -971,10 +1010,10 @@ function buildFeedPanel(mesId, message, block) {
         e.stopPropagation();
         if (!(e.target instanceof Element)) return;
         const card = e.target.closest('.stphone-photo[data-img-desc]');
-        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc, Number(card.dataset.imgSlot));
         const img = e.target.closest('.stphone-photo img');
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
-        if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
+        if (!root.classList.contains('stphone--frozen') && e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
         if (e.target.closest('.stphone-feed-stop')) handlers.onStop(message, block.index);
         const post = e.target.closest('.stphone-post');
         if (!post || root.classList.contains('stphone--frozen') || !root.dataset.canReply) return;
@@ -1029,7 +1068,7 @@ function buildScreenPanel(mesId, message, block) {
         e.stopPropagation();
         if (!(e.target instanceof Element)) return;
         const card = e.target.closest('.stphone-photo[data-img-desc]');
-        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc, Number(card.dataset.imgSlot));
         const img = e.target.closest('.stphone-photo img');
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
     });
@@ -1065,6 +1104,8 @@ function buildPanel(mesId, message, block) {
         const shadow = host.attachShadow({ mode: 'open' });
         const input = el('textarea', 'stphone-input');
         input.setAttribute('part', 'input');
+        input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
+        keepInputVisible(input);
         input.rows = 1;
         input.placeholder = '发消息…';
         input.value = st.draft;
@@ -1092,8 +1133,7 @@ function buildPanel(mesId, message, block) {
         };
         const { tray, toggle, requestForm } = buildTray((text) => {
             if (blockState(message, block.index).pending) return false;
-            handlers.onSend(message, block.index, text);
-            return true;
+            return !!handlers.onSend(message, block.index, text);
         }, people, (name) => mention(name), async (file, caption) => {
             if (blockState(message, block.index).pending) throw new Error('对方正在回消息，等一下再发');
             await handlers.onSendPhoto(message, block.index, file, caption);
@@ -1117,10 +1157,10 @@ function buildPanel(mesId, message, block) {
             if (blockState(message, block.index).pending) return;
             const text = input.value;
             if (!text.trim()) return;
+            if (!handlers.onSend(message, block.index, text)) return;
             input.value = '';
             st.draft = '';
             autosize(input);
-            handlers.onSend(message, block.index, text);
         };
         input.addEventListener('input', () => {
             st.draft = input.value;
@@ -1143,7 +1183,7 @@ function buildPanel(mesId, message, block) {
         // 不让点击冒到酒馆（点击即编辑、滑动等）
         e.stopPropagation();
         if (!(e.target instanceof Element)) return;
-        if (e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
+        if (!root.classList.contains('stphone--frozen') && e.target.closest('.stphone-retry')) handlers.onRetry(message, block.index);
         if (e.target.closest('.stphone-reply-now')) handlers.onReplyNow(message, block.index);
         // 解除拉黑、通过申请直接做；发朋友验证先写一句话
         const rel = e.target.closest('[data-rel-act]');
@@ -1152,7 +1192,7 @@ function buildPanel(mesId, message, block) {
             else handlers.onRelation(message, block.index, rel.dataset.relAct);
         }
         const card = e.target.closest('.stphone-photo[data-img-desc]');
-        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc);
+        if (card) handlers.onImage(message, block.index, card.dataset.imgDesc, Number(card.dataset.imgSlot));
         const img = e.target.closest('.stphone-photo img');
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
         // 群聊里点别人的名字 = @他
@@ -1275,6 +1315,7 @@ export function restoreAll() {
 function freezePanel(root) {
     root.classList.add('stphone--frozen');
     root.querySelector('.stphone-foot')?.remove();
+    root.querySelectorAll('.stphone-retry, .stphone-waiting').forEach(node => node.remove());
     root.querySelector('.stphone-tray')?.remove();
     root.querySelector('.stphone-hint')?.remove();
     // 旧楼里不能再解除拉黑、发朋友验证、通过申请

@@ -5,6 +5,43 @@ import { getContext, getSettings, saveSettings } from './settings.js';
 
 export const QR_SET_NAME = '互动手机';
 
+// 快捷回复可能先打开弹窗，也可能异步上传图片。只消费原输入框里的那一份草稿。
+export function captureDraft(box) {
+    const ctx = getContext();
+    const last = ctx.chat.at(-1);
+    const swipe = last?.swipe_id;
+    const value = box?.value;
+    const chatId = ctx.chatId;
+    const current = () => {
+        const now = getContext();
+        return now.chatId === chatId && now.chat.at(-1) === last && last?.swipe_id === swipe;
+    };
+    return {
+        check() {
+            if (!current()) throw new Error('聊天或分支已切换，未发送');
+        },
+        matches(input) {
+            return input === box && input.value === value;
+        },
+        clear() {
+            if (getContext().chatId !== chatId || !box || !this.matches(box)) return;
+            box.value = '';
+            box.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+    };
+}
+
+export function putInBox(block, draft) {
+    const box = document.querySelector('#send_textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('找不到酒馆的输入框');
+    const before = draft?.matches(box) ? '' : box.value.trimEnd();
+    box.value = (before ? before + '\n' : '') + block + '\n';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    box.scrollTop = box.scrollHeight;
+}
+
 /** 发出去以后谁来回。 */
 export const REPLY_MODES = [
     ['phone', '对方直接在手机里回我'],
@@ -159,24 +196,29 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     // app 和群成员跟着"发给谁"走：换了人就换成那个人的；user 自己改过的格子不碰
     const auto = { app: appInput.value, members: membersInput.value };
     const follow = () => {
-        const known = contacts.find((c) => c.contact === toInput.value.trim());
+        const name = toInput.value.trim();
+        const known = contacts.find(c => c.contact === name && c.app === appInput.value.trim())
+            ?? (appInput.value === auto.app ? contacts.find(c => c.contact === name) : null);
         if (appInput.value === auto.app) appInput.value = auto.app = known?.app || getSettings().composeApp || '微信';
         if (membersInput.value === auto.members) membersInput.value = auto.members = (known?.members ?? []).join('、');
     };
     const pick = (c) => {
         toInput.value = c.contact;
-        follow();
+        appInput.value = auto.app = c.app || getSettings().composeApp || '微信';
+        membersInput.value = auto.members = (c.members ?? []).join('、');
         body().focus();
     };
     const chips = el('div', 'stphone-compose-chips');
     for (const c of contacts) {
         const chip = el('button', 'menu_button stphone-compose-chip', c.members?.length ? `${c.contact}（群）` : c.contact);
         chip.type = 'button';
+        if (c.app && contacts.some(other => other.contact === c.contact && other.app !== c.app)) chip.textContent += ' · ' + c.app;
         chip.addEventListener('click', () => pick(c));
         chips.append(chip);
     }
     // 手打名字也一样：认出是聊过的群就带上成员名单，换成别人就把上一个人的名单拿掉
     toInput.addEventListener('input', follow);
+    appInput.addEventListener('input', follow);
 
     const error = el('div', 'stphone-compose-error');
     root.append(

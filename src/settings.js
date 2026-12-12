@@ -157,7 +157,7 @@ const HTML = `
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_import_wb"><i class="fa-solid fa-book"></i><span>一键导入并启用世界书</span></div>
       </div>
-      <small>教主 AI 输出手机标签的规则：聊天、朋友圈，还有微博、热搜、短信、小红书、论坛、锁屏通知这些屏幕（原来「小手机·十二件套」那套，现在插件直接画，不用再挂正则）。导入后设为全局启用；用不上的屏幕在世界书里关掉那一条就行。插件更新后再点一次就是更新到新版。</small>
+      <small>教主 AI 输出手机标签的规则：聊天、朋友圈，还有微博、热搜、短信、小红书、论坛、锁屏通知这些屏幕（原来「小手机·十二件套」那套，现在插件直接画，不用再挂正则）。导入后设为全局启用；用不上的屏幕在世界书里关掉那一条就行。从 0.18.0 更新到 0.19.0 无需重新导入。</small>
       <label class="checkbox_label"><input type="checkbox" data-k="speakForMe"><span>抢话模式：主 AI 可以偶尔替我在手机里发消息</span></label>
       <small>关着（默认）：手机里“我”的消息只有你亲手发的。开着：主 AI 可以替你回一两句顺手的话，但表白、答应、和好这类大事，还有发图、转账、红包都留给你，最后一条也总是对方的，等你接。切的是世界书里的两条规则。</small>
 
@@ -165,7 +165,7 @@ const HTML = `
       <div class="flex-container">
         <div class="menu_button menu_button_icon" id="stphone_import_qr"><i class="fa-solid fa-bolt"></i><span>一键导入快捷回复</span></div>
       </div>
-      <small>在输入框上方加一排按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色；输入框里先写好旁白对白再点，会先发这段正文、手机接在后面；还有语音、定位、红包、转账、歌曲、链接，点了填一下就发，发出去就是一段手机对话；「朋友圈」发一条动态，好友们会来点赞评论。用不上的按钮可以在 Quick Reply 设置里删掉。不用按钮也行，输入框里打 <code>/phone</code> 或 <code>/moment</code>。插件更新后再点一次就是更新到新版。</small>
+      <small>在输入框上方加一排按钮：「发消息」选人写内容；「发给TA」把输入框里的字直接发给当前角色；输入框里先写好旁白对白再点，会先发这段正文、手机接在后面；还有语音、定位、红包、转账、歌曲、链接，点了填一下就发，发出去就是一段手机对话；「朋友圈」发一条动态，好友们会来点赞评论。用不上的按钮可以在 Quick Reply 设置里删掉。不用按钮也行，输入框里打 <code>/phone</code> 或 <code>/moment</code>。从 0.18.0 更新到 0.19.0 无需重新导入。</small>
       <label>发出去以后
         <select class="text_pole" data-k="composeReply">
           <option value="phone">对方直接在手机里回我（用回短信的 API）</option>
@@ -641,7 +641,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         commonList.lastElementChild?.querySelector('input')?.focus();
     });
     // 换卡、换聊天：把上一张卡没写完的先写掉，名单换成这张卡的
-    getContext().eventSource.on(getContext().eventTypes.CHAT_CHANGED, () => {
+    getContext().eventSource.on((getContext().eventTypes ?? getContext().event_types).CHAT_CHANGED, () => {
         flushLooks();
         renderLooks();
     });
