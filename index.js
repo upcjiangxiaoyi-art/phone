@@ -6,10 +6,10 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
-import { bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
+import { addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
-    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
+    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isMine, isUserOwner, knownContacts,
     canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
@@ -1297,6 +1297,102 @@ function canonChat() {
     return !!touched;
 }
 
+/**
+ * 这段聊天的手机里，每个单聊名字的情况：在哪些 app 里聊过、user 的手机上对方发言前面写过哪些名字；还有哪些名字是群。
+ * 按最后出现的先后排（Map 的顺序）。
+ */
+function phoneCast() {
+    const ctx = getContext();
+    const people = new Map();
+    const groups = new Set();
+    for (const message of ctx.chat) {
+        if (!message || message.is_system || !mayHaveBlocks(message.mes)) continue;
+        for (const block of findPhoneBlocks(message.mes)) {
+            if (block.screen || isFeedBlock(block) || !block.contact) continue;
+            if (block.members.length) {
+                groups.add(block.contact);
+                continue;
+            }
+            const seen = people.get(block.contact) ?? { apps: new Set(), speakers: new Set() };
+            people.delete(block.contact);
+            people.set(block.contact, seen);
+            seen.apps.add(block.app);
+            if (!isUserOwner(block.owner, ctx.name1)) continue;
+            for (const line of parseLines(block.body)) {
+                if (line.type === 'msg' && !isMine(line, block, ctx.name1)) seen.speakers.add(line.sender);
+            }
+        }
+    }
+    return { people, groups };
+}
+
+/**
+ * 主 AI 在剧情里给角色换了网名、没写 nick、直接把新网名写进了 contact：通讯录里没有这个名字，认不出是谁。
+ * 有线索的（见 aliasOwner）自动记到那个人身上，之后 canonFloor / canonChat 把标签换回本名。
+ * @param {object} [o]
+ * @param {string[]|null} [o.only] 只看这几个名字（新收到的一楼里的）；不给就是整段聊天
+ * @param {boolean} [o.fresh] 是刚写出来的一楼：像新网名的，就当 TA 现在把网名改成了它
+ * @returns {{alias: string, name: string, nick: boolean}[]} 这次认出来的
+ */
+function learnAliases({ only = null, fresh = false } = {}) {
+    const settings = getSettings();
+    const scope = lookScope();
+    if (!settings.enabled || scope.kind === 'none') return [];
+    const ctx = getContext();
+    const { people, groups } = phoneCast();
+    const cards = ctx.groupId
+        ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
+        : [ctx.characters?.[ctx.characterId]?.name];
+    const known = [...cards.filter(Boolean), ...groups, ctx.name1].filter(Boolean);
+    const learned = [];
+    let list = null;
+    for (const [alias, seen] of people) {
+        if (only && !only.includes(alias)) continue;
+        const book = list ?? phoneBook().book;
+        const found = aliasOwner(book, alias, { speakers: [...seen.speakers], known });
+        if (!found || found.name === ctx.name1) continue;
+        // 只凭"样子像"认的：得是在 TA 聊过的 app 里（短信里的一串号码不算）
+        const apps = people.get(found.name)?.apps;
+        if (found.nick && !seen.speakers.has(found.name) && apps && ![...seen.apps].some((app) => apps.has(app))) continue;
+        const asNick = found.nick && fresh && settings.nickAuto !== false;
+        list = addAlias(list ?? scopeContacts(scope), found.name, alias);
+        if (asNick) {
+            const entry = list.find((item) => splitNames(item.name).includes(found.name));
+            if (entry) setNick(entry, alias);
+        }
+        learned.push({ alias, name: found.name, nick: asNick });
+    }
+    if (!list) return [];
+    saveScopeContacts(scope, list);
+    flushLooks();
+    return learned;
+}
+
+/** 主 AI 刚写出来的一楼：里面通讯录不认识的单聊名字，看得出是谁的就记下来。出错不能挡住这一楼。 */
+function learnFloor(message) {
+    try {
+        if (!getSettings().enabled || !mayHaveBlocks(message?.mes)) return [];
+        const { book } = phoneBook();
+        const only = findPhoneBlocks(message.mes)
+            .filter((block) => !block.screen && !isFeedBlock(block) && block.contact && !block.members.length && !findContact(book, block.contact))
+            .map((block) => block.contact);
+        return only.length ? learnAliases({ only, fresh: true }) : [];
+    } catch (err) {
+        console.error(LOG, '认新名字失败', err);
+        return [];
+    }
+}
+
+/** 认出来了，跟 user 说一声。 */
+function tellLearned(learned) {
+    const byName = new Map();
+    for (const item of learned) {
+        if (item.nick) notify('info', `${item.name} 把网名改成了「${item.alias}」`);
+        else byName.set(item.name, [...(byName.get(item.name) ?? []), item.alias]);
+    }
+    for (const [name, aliases] of byName) notify('info', `「${aliases.join('」「')}」认成了 ${name}（记成 TA 的别名，设置的通讯录里可以改）`);
+}
+
 /** 打开聊天时：先把通讯录里串起来的"假人"并回本人，再把旧楼标签里的网名换回本名。 */
 function tidyContacts() {
     if (!getSettings().enabled) return;
@@ -1307,6 +1403,12 @@ function tidyContacts() {
         saveScopeContacts(scope, list);
         flushLooks();
         refreshContactsList();
+    }
+    // 旧楼里通讯录不认识、但看得出是谁的名字：记成那个人的别名
+    const learned = learnAliases();
+    if (learned.length) {
+        refreshContactsList();
+        tellLearned(learned);
     }
     canonChat();
 }
@@ -1346,8 +1448,13 @@ function bindEvents() {
     eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
         const message = getContext().chat[Number(mesId)];
         if (message) resetFloorState(message, cancelWait);
+        const learned = message && !message.is_user ? learnFloor(message) : [];
         if (message && getSettings().enabled && canonFloor(message, phoneBook().book)) saveChanges(message);
         rerender(mesId);
+        if (learned.length) {
+            tellLearned(learned);
+            contactsChanged();
+        }
     });
     eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
     // 主 AI 新写完一楼（含重 roll、滑出新的 swipe、继续）：里面的图片自动生成。开场白不算
@@ -1356,8 +1463,18 @@ function bindEvents() {
         const original = getContext().chat[Number(mesId)];
         const swipe = original?.swipe_id;
         // 主 AI 把网名、备注写进了 contact：趁还没画出来换回本名（酒馆随后会存这一楼）
-        if (original && !original.is_user && getSettings().enabled) canonFloor(original, phoneBook().book);
+        let learned = [];
+        if (original && !original.is_user && getSettings().enabled) {
+            // 通讯录不认识的新名字，看得出是谁的（TA 换了网名）：先记下来，下面一起换回本名
+            learned = learnFloor(original);
+            canonFloor(original, phoneBook().book);
+        }
         setTimeout(() => {
+            if (learned.length) {
+                tellLearned(learned);
+                // 通讯录变了：别的楼里写着这个名字的也换回本名，告诉主 AI 的通讯录说明跟着更新
+                contactsChanged();
+            }
             if (!original || !stillLive(original, swipe)) return;
             autoImages(Number(mesId));
             absorbNicks(Number(mesId)).catch((err) => console.error(LOG, '记网名失败', err));

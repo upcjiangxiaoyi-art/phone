@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bookPrompt, cleanName, displayName, findContact, nickRule, senderAliases, tidyNick } from '../src/names.js';
+import { aliasOwner, bookPrompt, cleanName, displayName, findContact, nickRule, senderAliases, tidyNick } from '../src/names.js';
 import { parseReply } from '../src/parser.js';
 
 const book = [
@@ -226,4 +226,46 @@ test('手动合并：这个名字自己在通讯录里占着一条的，并进�
     assert.equal(mergeInto([{ name: '斯长留', nick: '', remark: '大笨蛋' }, { name: '166000', nick: '', remark: '小财迷' }], '斯长留', '166000')[0].remark, '大笨蛋');
     // 这个名字是另一个人的别名之一：不乱动，说清楚
     assert.throws(() => mergeInto([{ name: '陆羽/小羽', nick: '', remark: '' }], '斯长留', '小羽'), /别名/);
+});
+
+test('aliasOwner：不认识的名字，样子和某个人的网名一样，是 TA 的新网名', () => {
+    const book = [{ name: '斯长留', nick: '', remark: '', was: ['156500', '166000'] }, { name: '陈呈', nick: '橙子', remark: '' }];
+    assert.deepEqual(aliasOwner(book, '289000'), { name: '斯长留', nick: true });
+    // 纯数字要一样长：短信里的号码不算
+    assert.equal(aliasOwner(book, '10086'), null);
+    assert.equal(aliasOwner(book, '13800001111'), null);
+    // 认识的名字、没有数字的名字、数字太少的不猜
+    assert.equal(aliasOwner(book, '166000'), null);
+    assert.equal(aliasOwner(book, '妈妈'), null);
+    assert.equal(aliasOwner(book, '小7'), null);
+    // 带字的：数字以外一样才算
+    const mixed = [{ name: '斯长留', nick: '存款166000', remark: '' }];
+    assert.deepEqual(aliasOwner(mixed, '存款289000'), { name: '斯长留', nick: true });
+    assert.deepEqual(aliasOwner(mixed, '存款1000000'), { name: '斯长留', nick: true });
+    assert.equal(aliasOwner(mixed, '欠款289000'), null);
+    assert.equal(aliasOwner(mixed, '289000'), null);
+    // 对得上两个人：不猜
+    const two = [{ name: '斯长留', nick: '166000', remark: '' }, { name: '陈呈', nick: '520520', remark: '' }];
+    assert.equal(aliasOwner(two, '289000'), null);
+    // 备注不算线索（那是 user 起的）
+    assert.equal(aliasOwner([{ name: '斯长留', nick: '', remark: '166000' }], '289000'), null);
+});
+
+test('aliasOwner：对方发言前面一直写着另一个认识的人，是 TA 的别名', () => {
+    const book = [{ name: '斯长留', nick: '长留', remark: '' }];
+    assert.deepEqual(aliasOwner(book, '老公', { speakers: ['斯长留'] }), { name: '斯长留', nick: false });
+    // 写的是 TA 的网名也认回本名
+    assert.deepEqual(aliasOwner(book, '老公', { speakers: ['长留'] }), { name: '斯长留', nick: false });
+    // 这张卡的角色不在通讯录里也算认识
+    assert.deepEqual(aliasOwner([], '老公', { speakers: ['Seraphina'], known: ['Seraphina'] }), { name: 'Seraphina', nick: false });
+    // 自己用这个名字说过话、有两个人说话、说话的人不认识：不猜
+    assert.equal(aliasOwner(book, '陈呈', { speakers: ['陈呈', '斯长留'] }), null);
+    assert.equal(aliasOwner(book, '快递', { speakers: ['快递员'] }), null);
+    assert.equal(aliasOwner(book, '陈呈', { speakers: ['陈呈'] }), null);
+    // 认识的人和群不会是别人的别名
+    assert.equal(aliasOwner(book, '一家人', { speakers: ['斯长留'], known: ['一家人'] }), null);
+    // 两种线索指着不同的人：不猜；指着同一个人：算新网名
+    const two = [{ name: '斯长留', nick: '166000', remark: '' }, { name: '陈呈', nick: '', remark: '' }];
+    assert.equal(aliasOwner(two, '289000', { speakers: ['陈呈'] }), null);
+    assert.deepEqual(aliasOwner(two, '289000', { speakers: ['斯长留'] }), { name: '斯长留', nick: true });
 });

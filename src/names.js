@@ -103,6 +103,44 @@ export function mergeInto(raw, target, alias) {
     return mendBook(next).list;
 }
 
+/** 名字的"样子"：一串数字算一个 #。「166000」和「289000」一个样子，「存款166000」和「存款289000」也是。 */
+function nameShape(name) {
+    return cleanName(name).replace(/\d+/g, '#');
+}
+
+/**
+ * 通讯录里不认识的单聊名字，其实是谁：主 AI 在剧情里给角色换了网名，没写 nick，直接把新网名写进了 contact。
+ * 两种线索，都没有就不猜：
+ * - 这个名字的对话里，对方发言前面写的一直是另一个认识的人（speakers 里只有 TA）：是 TA 的别名；
+ * - 这个名字带着三位以上的数字，样子和通讯录里某一个人的网名、用过的网名一样（纯数字还要一样长）：是 TA 的新网名。
+ * 两种线索指着不同的人、样子对得上好几个人，都不猜。
+ * @param {object[]} book
+ * @param {string} name 标签里写的名字
+ * @param {object} [o]
+ * @param {string[]} [o.speakers] 这个名字的单聊里，对方发言前面写过的名字
+ * @param {string[]} [o.known] 认识的人和群（这张卡的角色、群成员、群名）：它们不会是别人的别名
+ * @returns {{name: string, nick: boolean} | null} name 是本名；nick 为真表示它像是 TA 新换的网名
+ */
+export function aliasOwner(book, name, { speakers = [], known = [] } = {}) {
+    const key = cleanName(name);
+    const list = Array.isArray(book) ? book : [];
+    if (!key || key !== String(name ?? '').trim() || key === ME || known.includes(key) || findContact(list, key)) return null;
+    let bySpeaker = '';
+    const others = [...new Set(speakers.map((item) => String(item ?? '').trim()).filter(Boolean))];
+    if (others.length === 1 && others[0] !== key && (findContact(list, others[0]) || known.includes(others[0]))) bySpeaker = realName(list, others[0]);
+    let byShape = '';
+    const shape = nameShape(key);
+    if ((key.match(/\d/g) ?? []).length >= 3) {
+        const owners = list.filter((entry) => [cleanName(entry?.nick), ...cleanWas(entry?.was)]
+            .some((alias) => alias && nameShape(alias) === shape && (shape !== '#' || alias.length === key.length)));
+        if (owners.length === 1) byShape = splitNames(owners[0].name)[0] ?? '';
+    }
+    if (bySpeaker && byShape && bySpeaker !== byShape) return null;
+    const owner = bySpeaker || byShape;
+    if (!owner || owner === key || owner === ME) return null;
+    return { name: owner, nick: !!byShape };
+}
+
 /**
  * 修通讯录里串起来的"假人"：以前主 AI 把网名写进标签的 contact 时，网名被当成了一个新的人，
  * 又给这个"人"起了网名，一个接一个（斯长留→156500，156500→160500，160500→164500）。
