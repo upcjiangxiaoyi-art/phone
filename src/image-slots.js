@@ -1,7 +1,7 @@
 // 每张图绑定到发起时的手机、发送人和"第几张"。同一段里也可能有多张同名的「自拍」。
 // 等图的时候正文还会变（user 接着回消息、评论、点赞，别的图先生成好……），
 // 所以写回时重新找一遍这张图，不要求它还在原来那一行。
-import { findImages, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isLocalImageUrl, parseLine } from './parser.js';
+import { UNSEEN, findImages, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isLocalImageUrl, parseLine } from './parser.js';
 import { parseFeed } from './feed.js';
 import { parseFields, screenImages, setPicUrl } from './screens.js';
 
@@ -97,4 +97,34 @@ export function writeImage(message, ref, url) {
         body = rows.join('\n');
     }
     return src.slice(0, block.bodyStart) + body + src.slice(block.bodyEnd);
+}
+
+// 只给本轮附图。用原消息对象对应的图序号定位，即使两张图的文件名一样也各自回填。
+export function photoPlan(images, eligible, enabled) {
+    const pending = images.filter(image => image.desc === UNSEEN && isLocalImageUrl(image.url));
+    const selected = enabled ? pending.filter(image => eligible.has(image)).slice(-3) : [];
+    return {
+        photos: selected.map(image => image.url),
+        attached: new Set(selected),
+        slots: images.flatMap((image, at) => image.desc === UNSEEN && isLocalImageUrl(image.url)
+            ? [{ at, url: image.url, order: selected.indexOf(image) }] : []),
+    };
+}
+
+// 成功时才消耗这一轮。失败和中止时原文不动，重试仍能看到图。
+export function finishPhotos(text, index, slots, seen, post = undefined) {
+    if (!slots.length) return text;
+    const block = findPhoneBlocks(text)[index];
+    const images = blockImages(block).filter(img => img.post === post);
+    const rows = block.body.split('\n');
+    for (const { at, url, order } of slots) {
+        const image = images[at];
+        if (image?.url !== url || image.desc !== UNSEEN) continue;
+        const desc = order < 0 || !seen[order] || seen[order] === UNSEEN ? '图片' : seen[order];
+        const raw = rows[image.row];
+        const hit = findImages(raw)[image.inRow ?? 0];
+        if (hit?.url !== url || hit.desc !== UNSEEN) continue;
+        rows[image.row] = raw.slice(0, hit.start) + formatImage(desc, url, image.sticker) + raw.slice(hit.end);
+    }
+    return text.slice(0, block.bodyStart) + rows.join('\n') + text.slice(block.bodyEnd);
 }

@@ -1,8 +1,10 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
+import { rememberThread, threadKey, trimThread } from './threads.js';
+import { photoPlan } from './image-slots.js';
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
-import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
+import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
 import { activeLooks, phoneBook } from './looks.js';
 import { nickRule } from './names.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, STICKER_RULE, getContext, getSettings } from './settings.js';
@@ -19,7 +21,7 @@ export const CARD_RULE = `除了文字，还可以发六种特殊消息。每条
    对方自己发出去的转账和红包，收不收由"我"决定，不要替"我"写结果。`;
 
 /** 拉黑 / 删除好友的规则（只有单聊有）。 */
-export const RELATION_RULE = `线程里 [系统：……] 这样的行是手机上的系统提示，是已经发生的事实（谁把谁拉黑、删除了，谁发了好友申请），不是谁发的消息；你自己不要写 [系统：……]。
+export const RELATION_RULE = `线程里 [系统：……] 这样的行是手机上的系统提示，是已经发生的事实（谁把谁拉黑、删除了，谁发了好友申请），不是谁发的消息；不要写系统提示。若刚发就后悔，可紧接着写 名字：[撤回]，仅限本人本轮上一句，款项除外。
    这个人可以把"我"拉黑或者删掉好友：单独一行写 [拉黑] 或 [删除好友]，写了之后这次就不再发别的消息。这是很重的举动，只有按人设和剧情，这个人此刻真的被气到、伤到、下了决心要断联系时才做，平常的拌嘴、冷战、赌气都不要用；一次回复最多一个。`;
 
 /** 世界书里教主 AI 怎么输出 <phone> 的条目，对回短信的模型没用还会带偏，去掉。 */
@@ -33,7 +35,7 @@ function section(tag, body) {
 }
 
 // 世界书关键词扫描与最近剧情共用可见范围，避免他人的私聊从世界书触发词绕回。
-function visibleStory(src, target, userName, current = false) {
+function visibleStory(src, target, userName, current = false, onMatch = null) {
     if (!target || !mayHaveBlocks(src)) return src;
     return replaceBlocks(src, b => {
         if (b.screen) return ['weibo', 'hot', 'xhs', 'forum', 'douyin', 'douban'].includes(b.screen)
@@ -45,7 +47,9 @@ function visibleStory(src, target, userName, current = false) {
         if (isFeedBlock(target) || isFeedBlock(b) || !b.contact || b.app !== target.app) return '';
         const lines = deliveredLines(parseLines(b.body));
         const other = participants(b, lines, userName);
-        const same = other.group === target.group && b.contact === target.contact;
+        const same = other.group === target.group && b.contact === target.contact
+            && (!other.group || threadKey({ ...b, members: other.members }) === threadKey(target));
+        if (same && lines.length) onMatch?.();
         const shared = !target.group && other.group && other.members.includes(target.contact);
         if (!same && !shared) return '';
         return src.slice(b.start, b.bodyStart) + '\n' + lines.map(l => l.type === 'msg' ? formatLine(l) : l.text).join('\n') +
@@ -69,7 +73,7 @@ function scanText(message, target, userName, scope) {
 async function collectWorldInfo(ctx, upto, fields, target) {
     if (typeof ctx.getWorldInfoPrompt !== 'function') return '';
     try {
-        const scope = JSON.stringify([ctx.name1, target?.app, target?.contact, target?.group, target && isFeedBlock(target)]);
+        const scope = JSON.stringify([ctx.name1, target?.app, target?.contact, target?.group, target?.members, target && isFeedBlock(target)]);
         const scan = [];
         for (let i = Math.min(upto, ctx.chat.length - 1); i >= 0; i--) {
             const message = ctx.chat[i];
@@ -91,7 +95,9 @@ async function collectWorldInfo(ctx, upto, fields, target) {
     }
 }
 
-function recentStory(ctx, mesId, block, count) {
+function recentStory(ctx, mesId, block, count, memory = false) {
+    let matched = false;
+    let before = mesId;
     if (count <= 0) return '';
     const parts = [];
     for (let i = mesId; i >= 0 && parts.length < count; i--) {
@@ -99,16 +105,18 @@ function recentStory(ctx, mesId, block, count) {
         if (!m || m.is_system) continue;
         const src = m.mes ?? '';
         // 本线程单独给，原位置只留一句说明
-        const text = visibleStory(src, block, ctx.name1, i === mesId).trim();
+        before = i;
+        const text = visibleStory(src, block, ctx.name1, i === mesId, () => { matched = true; }).trim();
         if (text) parts.unshift(`${m.name}：${stripImageUrls(text)}`);
     }
+    if (memory && !matched) rememberThread(ctx, before, block, parts);
     return parts.join('\n\n');
 }
 
 /** 群聊的规则：谁来说话、@ 是什么意思。 */
 export function groupRule(contact, members) {
     const list = members.length ? `群成员有：${members.join('、')}，还有"我"。` : '';
-    return `这是群聊「${contact}」。${list}发送者写发言成员自己的名字，不要写群名；每次只让此刻真的会开口的 1～3 个成员说话，不必人人发言，成员之间可以互相接话、抬杠。
+    return `这是群聊「${contact}」。${list}发送者写发言成员自己的名字，不要写群名；每次只让此刻真的会开口的 1～3 个成员说话，不必人人发言，可接话、抬杠。发完后悔可紧接着写 名字：[撤回]，仅限本人本轮上一句，款项除外。
    消息里的 @名字 是点名：被"我"@到的成员要出来回应，"我"@所有人 时可以多几个人回；成员想点名谁，就在消息里写 @那个人的名字，点名"我"写 @{{user}}。`;
 }
 
@@ -126,7 +134,8 @@ export async function buildMessages(mesId, blockIndex) {
     const message = ctx.chat[mesId];
     const block = findPhoneBlocks(message?.mes)[blockIndex];
     if (!block) throw new Error('找不到这段手机对话，可能正文被改过了');
-    const lines = deliveredLines(parseLines(block.body));
+    const allLines = parseLines(block.body);
+    const lines = deliveredLines(allLines);
     const contact = block.contact || '对方';
 
     const fill = (text) => ctx.substituteParams(
@@ -137,7 +146,7 @@ export async function buildMessages(mesId, blockIndex) {
     // 群聊：标签里给了成员名单，或者线程里已经有两个以上的人说过话
     const { group, members: roster, speakers } = participants(block, lines, ctx.name1);
     const allowedSenders = group ? roster : [contact];
-    const view = { ...block, group };
+    const view = { ...block, group, members: roster };
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
     let ruleNo = 6;
@@ -176,12 +185,18 @@ export async function buildMessages(mesId, blockIndex) {
         system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields, view)));
     }
 
-    const thread = stripImageUrls(lines.map((l) => (l.type === 'msg' ? formatLine(l) : l.text)).join('\n'));
     const lastMine = lines.findLast((l) => l.type === 'msg');
-    // "我"发的图片里还没被看过的（最多带最近 3 张），这次附给模型看
-    const photos = settings.visionEnabled
-        ? lines.filter((l) => l.image?.desc === UNSEEN && isLocalImageUrl(l.image.url) && isMine(l, block, ctx.name1)).map((l) => l.image.url).slice(-3)
-        : [];
+    const start = lines.findLastIndex(l => l.type === 'msg' && !isMine(l, block, ctx.name1)) + 1;
+    const eligible = new Set(lines.slice(start).map(l => l.image).filter(Boolean));
+    const imageLines = allLines.filter(l => l.image);
+    const plan = photoPlan(imageLines.map(l => l.image), eligible, settings.visionEnabled);
+    const { photos, attached } = plan;
+    const slots = plan.slots.filter(({ at }) => isMine(imageLines[at], block, ctx.name1));
+    const rows = lines.map(l => {
+        if (l.image?.desc === UNSEEN && !attached.has(l.image)) return formatLine({ ...l, text: '[图片：图片]' });
+        return l.type === 'msg' ? formatLine(l) : l.text;
+    });
+    const thread = stripImageUrls(settings.threadMemory !== false ? trimThread(rows, start) : rows.join('\n'));
     let ask;
     if (group) {
         ask = lastMine?.sender === ME
@@ -205,7 +220,7 @@ export async function buildMessages(mesId, blockIndex) {
         ask += `\n线程里"我"发的、写着"${UNSEEN}"的图片有 ${photos.length} 张，按先后顺序附在这条消息后面。先为每张图单独写一行 [识图：用一两句话客观描述图里看得到的内容]，再照常回消息；回的时候要像这个人真的在手机上看到了这张图一样。`;
     }
     const user = [
-        section('最近剧情', fill(recentStory(ctx, mesId, view, Number(settings.recentFloors) || 0))),
+        section('最近剧情', fill(recentStory(ctx, mesId, view, Number(settings.recentFloors) || 0, settings.threadMemory !== false))),
         section(`手机线程 app="${block.app}" 对方="${contact}"`, thread).replace(/<\/手机线程[^>]*>$/, '</手机线程>'),
         ask,
     ];
@@ -219,7 +234,7 @@ export async function buildMessages(mesId, blockIndex) {
         // 群名不是人：没写名字的行算最近说话的那个成员
         allowedSenders,
         replyAs: group ? (speakers.findLast(name => roster.includes(name)) ?? roster[0] ?? contact) : contact,
-        photos,
+        photos, slots,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },
             { role: 'user', content: user.filter(Boolean).join('\n\n') },
@@ -294,14 +309,12 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
     }
     if (settings.includeWorldInfo) system.push(section('世界书', await collectWorldInfo(ctx, mesId, fields, block)));
 
-    const photos = settings.visionEnabled && mine
-        ? post.images.filter((image) => image.desc === UNSEEN && isLocalImageUrl(image.url)).map((image) => image.url).slice(-3)
-        : [];
+    const { photos, slots, attached } = photoPlan(mine ? post.images : [], new Set(post.images), settings.visionEnabled);
     const detail = [
         `发布者：${mine ? `我（${ctx.name1}）` : post.sender}`,
         post.time && `时间：${post.time}`,
         `文字：${post.text || '（没写字）'}`,
-        ...post.images.map((image) => `配图：${image.desc === UNSEEN ? '（见附图）' : image.desc}`),
+        ...post.images.map((image) => `配图：${attached.has(image) ? '（见附图）' : image.desc === UNSEEN ? '图片' : image.desc}`),
         post.location && `位置：${post.location}`,
         post.likes.length && `已有的赞：${post.likes.join('、')}`,
         post.comments.length && `已有的评论：\n${post.comments.map(formatComment).join('\n')}`,
@@ -336,7 +349,7 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
         block,
         post,
         excluded,
-        photos,
+        photos, slots,
         messages: [
             { role: 'system', content: system.filter(Boolean).join('\n\n') },
             { role: 'user', content: user.filter(Boolean).join('\n\n') },

@@ -1,9 +1,10 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
+import { matchDrafts, panelKey } from './runtime.js';
 import { parseFeed } from './feed.js';
 import { phoneBook } from './looks.js';
 import { displayName } from './names.js';
-import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
+import { canRecall, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
@@ -16,26 +17,49 @@ const TIME_GAP_MIN = 5;
 /** 每条消息对象上挂的临时状态（草稿、等待中、报错），不进存档。 */
 const floorStates = new WeakMap();
 
-export function blockState(message, blockIndex) {
+export function blockState(message, blockIndex, block) {
     let floor = floorStates.get(message);
     if (!floor) floorStates.set(message, (floor = new Map()));
     let st = floor.get(blockIndex);
     if (!st) floor.set(blockIndex, (st = { draft: '', pending: null, waiting: null, preview: [], error: '', images: new Map(), voices: new Map(), target: null, feedPost: -1 }));
+    if (block || !st.key) {
+        block ??= findPhoneBlocks(message.mes)[blockIndex];
+        st.key = panelKey(block, message.swipe_id, getContext().name1);
+        st.body = block?.body;
+    }
     return st;
+}
+
+function discard(st, cancelWait) {
+    st.pending?.abort();
+    st.pending = null;
+    for (const task of st.images.values()) task.controller?.abort();
+    cancelWait?.(st);
+    clearTimeout(st.waiting?.timer);
+    st.waiting = null;
+}
+
+export function reconcileFloor(message, cancelWait) {
+    const floor = floorStates.get(message);
+    if (!floor) return;
+    const blocks = findPhoneBlocks(message.mes);
+    const matches = matchDrafts(floor, blocks, message.swipe_id, getContext().name1);
+    const kept = new Map();
+    floorStates.set(message, kept);
+    for (const [index, { st, unchanged }] of matches) {
+        if (unchanged) kept.set(index, st);
+        else if (st.draft && !isFeedBlock(blocks[index]) && !blocks[index].screen) {
+            blockState(message, index, blocks[index]).draft = st.draft;
+        }
+    }
+    for (const [index, st] of floor) if (kept.get(index) !== st) discard(st, cancelWait);
 }
 
 /** 这一楼换了内容（滑到别的 swipe、重 roll）：停掉还在等的回复，丢掉草稿和报错。 */
 export function resetFloorState(message, cancelWait) {
     const floor = floorStates.get(message);
     if (!floor) return;
-    for (const st of floor.values()) {
-        st.pending?.abort();
-        for (const task of st.images.values()) task.controller?.abort();
-        cancelWait?.(st);
-        // 还在等 user 说完的也不等了
-        clearTimeout(st.waiting?.timer);
-        st.waiting = null;
-    }
+    for (const st of floor.values()) discard(st, cancelWait);
     floorStates.delete(message);
 }
 
@@ -304,7 +328,7 @@ function relationText(rel, contact) {
     return `你已添加了${who}，现在可以开始聊天了。`;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null, relation = null, show = (name) => name }) {
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null, relation = null, offset = 0, show = (name) => name }) {
     const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
@@ -353,6 +377,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         }
         const mine = isMine(line, block, userName);
         const row = el('div', `stphone-row ${mine ? 'stphone-row--me' : 'stphone-row--them'}`);
+        if (actionable) row.dataset.line = String(offset + index);
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
         if (!mine && showNames) {
@@ -362,10 +387,17 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
             wrap.append(label);
         }
         let bubble;
-        if (line.image) bubble = imageBubble(line, images ?? {});
-        else if (line.card?.kind === 'voice') bubble = voiceBubble(line, { open: voices?.get(index) ?? voiceOpen, index: voices ? index : null });
-        else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index, actionable });
-        else bubble = textBubble(line.text, names, userName, show);
+        if (line.recalled) {
+            row.classList.add('stphone-recalled');
+            bubble = el('div', 'stphone-note', `${mine ? '你' : show(line.sender)}撤回了一条消息${line.text.slice(4, -1)}`);
+        } else if (line.image) bubble = imageBubble(line, images ?? {});
+        else if (line.card?.kind === 'voice') bubble = voiceBubble(line, { open: voices?.get(offset + index) ?? voiceOpen, index: voices ? offset + index : null });
+        else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index: offset + index, actionable });
+        else {
+            const quote = line.text.match(/^\[引用 ([^\]]+)\]\s*(.+)$/);
+            bubble = textBubble(quote?.[2] ?? line.text, names, userName, show);
+            if (quote) bubble.prepend(el('span', 'stphone-quoted', quote[1]));
+        }
         if (line.time && !line.image) bubble.title = line.time;
         wrap.append(bubble);
         row.append(wrap);
@@ -414,6 +446,7 @@ function chatPreview(body, block, user, baseNames, names, showNames, show, lastS
             if (next.text !== prev.text) {
                 if (prev.card || next.card || prev.image || next.image) break;
                 const bubble = row.querySelector('.stphone-bubble');
+                if (!bubble || prev.recalled || next.recalled) break;
                 if (prev.text.includes('@') || next.text.includes('@')) {
                     const replacement = textBubble(next.text, names, user, show);
                     if (next.time) replacement.title = next.time;
@@ -437,6 +470,64 @@ function chatPreview(body, block, user, baseNames, names, showNames, show, lastS
     };
 }
 
+// 只在可回复的面板保留上一次行信息。末尾标记之后是临时的等待、报错、流式预览。
+const painted = new WeakMap();
+
+function paintHistory(root, body, lines, block, user, options) {
+    const { images, actionable, names, show, relation } = options;
+    const prev = painted.get(root);
+    const signature = JSON.stringify([images.st.key, names, relation, images.canGenerate, !!getSettings().voiceShowText]);
+    let append = actionable && prev?.signature === signature && prev.end.parentNode === body
+        && prev.lines.length <= lines.length && prev.labels.every(([name, old]) => show(name) === old);
+    let slot = 0;
+    const patches = [];
+    if (append) {
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const old = prev.lines[i];
+            if (!old) {
+                if (line.type !== 'msg') append = false;
+                continue;
+            }
+            if (line.type !== old.type || line.time !== old.time || line.sender !== old.sender || !!line.image !== !!old.image) {
+                append = false;
+                break;
+            }
+            if (line.text !== old.text || (line.image && prev.states.get(slot) !== images.st.images.get(slot))) {
+                if (line.type !== 'msg' || (!line.image && !line.card) || lines[i + 1]?.type === 'note') {
+                    append = false;
+                    break;
+                }
+                const row = body.querySelector(`.stphone-row[data-line="${i}"]`);
+                if (!row) { append = false; break; }
+                patches.push({ row, line, slot, i });
+            }
+            if (line.image) slot++;
+        }
+    }
+    const end = append ? prev.end : document.createComment('phone');
+    if (append) {
+        while (end.nextSibling) end.nextSibling.remove();
+        for (const patch of patches) {
+            const { row, line, slot, i } = patch;
+            const pool = imagePool(row, '.stphone-photo img');
+            const built = buildRows([line], block, user, { ...options, offset: i, images: { ...images, pool, slot } });
+            row.replaceWith(built.frag.lastChild);
+        }
+        images.slot = slot;
+    } else {
+        images.pool = imagePool(body, '.stphone-photo img');
+    }
+    const offset = append ? prev.lines.length : 0;
+    const main = buildRows(lines.slice(offset), block, user, { ...options, offset, lastShown: append ? prev.lastShown : null });
+    if (append) end.before(main.frag);
+    else body.replaceChildren(main.frag, end);
+    if (actionable) {
+        painted.set(root, { signature, lines, end, lastShown: main.lastShown, states: new Map(images.st.images), labels: [...panelNames.get(root).seen] });
+    } else painted.delete(root);
+    return main.lastShown;
+}
+
 /** 重画消息区和状态，输入框不动（不丢焦点）。 */
 function paintPanel(root, mesId, message, block) {
     if (root.classList.contains('stphone--screen')) {
@@ -448,7 +539,7 @@ function paintPanel(root, mesId, message, block) {
         return;
     }
     const ctx = getContext();
-    const st = blockState(message, block.index);
+    const st = blockState(message, block.index, block);
     const lines = parseLines(block.body);
     const baseNames = roster(block, lines, ctx.name1);
     const names = st.preview.length ? [...new Set([...baseNames, ...roster(block, st.preview, ctx.name1)])] : baseNames;
@@ -459,8 +550,7 @@ function paintPanel(root, mesId, message, block) {
     const body = root.querySelector('.stphone-body');
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     // 已经加载过的图片节点留着复用，重画时不闪
-    const pool = imagePool(body, '.stphone-photo img');
-    const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
+    const images = { st, canGenerate: !!getSettings().imageEnabled };
     // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
     const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
     // 和这个人现在的关系（拉黑 / 删除）：只有还能操作的单聊面板要看，前面楼里做的也算
@@ -469,8 +559,8 @@ function paintPanel(root, mesId, message, block) {
     else if (!st.pending || !st.relation) st.relation = relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
     const relation = st.relation;
     const show = nameShower(block, ctx.name1, root);
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices, relation, show });
-    const children = [main.frag];
+    const lastShown = paintHistory(root, body, lines, block, ctx.name1, { showNames, images, actionable, names, voices: st.voices, relation, show });
+    const children = [];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     // 发出去了，对方还没开始回：这会儿接着发就是连发
     if (st.waiting && !st.pending) {
@@ -490,9 +580,9 @@ function paintPanel(root, mesId, message, block) {
         err.append(retry);
         children.push(err);
     }
-    body.replaceChildren(...children);
+    if (children.length) body.append(...children);
     if (st.pending) {
-        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, main.lastShown);
+        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, lastShown);
         previews.set(root, { text: message.mes, user: ctx.name1, controller: st.pending, update });
         update(st.preview, true);
     } else previews.delete(root);
@@ -1036,7 +1126,7 @@ const feedComposers = new WeakMap();
 
 function paintFeed(root, mesId, message, block) {
     const ctx = getContext();
-    const st = blockState(message, block.index);
+    const st = blockState(message, block.index, block);
     const { posts } = parseFeed(block.body);
     const live = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
     const body = root.querySelector('.stphone-body');
@@ -1150,7 +1240,7 @@ function paintFeed(root, mesId, message, block) {
 
 function buildFeedPanel(mesId, message, block) {
     const ctx = getContext();
-    const st = blockState(message, block.index);
+    const st = blockState(message, block.index, block);
     const canReply = isUserOwner(block.owner, ctx.name1);
     const live = canReply && isLatestFloor(mesId);
 
@@ -1272,7 +1362,7 @@ function buildFeedPanel(mesId, message, block) {
 
 function paintScreen(root, message, block) {
     const ctx = getContext();
-    const st = blockState(message, block.index);
+    const st = blockState(message, block.index, block);
     const body = root.querySelector('.stphone-body');
     // 已经加载过的图片和头像留着复用，重画时不闪
     const pool = imagePool(body, '.stphone-photo img');
@@ -1304,11 +1394,77 @@ function buildScreenPanel(mesId, message, block) {
     return root;
 }
 
+// 一块面板共用手势监听。手指移动或离开就取消，不拦截滚动和普通点按。
+function bindMessageActions(root, message, index, input) {
+    const body = root.querySelector('.stphone-body');
+    let timer, start, suppress = false;
+    const cancel = () => { clearTimeout(timer); start = null; };
+    const close = () => root.querySelector('.stphone-actions')?.remove();
+    const open = row => {
+        if (!row?.isConnected || !root.contains(row) || root.classList.contains('stphone--frozen')
+            || row.classList.contains('stphone-row--failed') || row.classList.contains('stphone-recalled')) return;
+        const at = Number(row.dataset.line);
+        const block = findPhoneBlocks(message.mes)[index];
+        const line = painted.get(root)?.lines[at];
+        if (!block || line?.type !== 'msg') return;
+        const valid = () => {
+            const now = findPhoneBlocks(message.mes)[index];
+            const latest = now && parseLines(now.body)[at];
+            return row.isConnected && latest?.type === 'msg' && formatLine(latest) === formatLine(line)
+                && getContext().chat.at(-1) === message && !root.classList.contains('stphone--frozen');
+        };
+        if (!valid()) return;
+        close();
+        const actions = el('div', 'stphone-actions');
+        const action = (label, run) => {
+            const button = el('button', '', label);
+            button.type = 'button';
+            button.onclick = () => { suppress = false; close(); if (valid()) run(); };
+            actions.append(button);
+        };
+        action('引用回复', () => {
+            input.value = quotePrefix(line) + input.value.replace(/^\[引用 [^\]]*\]\s*/, '');
+            input.dispatchEvent(new Event('input'));
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        });
+        if (isMine(line, block, getContext().name1) && canRecall(line)) {
+            action('撤回', () => handlers.onRecall(message, index, at, formatLine(line)));
+        }
+        action('取消', close);
+        root.querySelector('.stphone-foot')?.before(actions);
+        suppress = true;
+    };
+    body.addEventListener('pointerdown', e => {
+        cancel();
+        close();
+        suppress = false;
+        const row = e.target.closest('.stphone-row[data-line]');
+        if (!row || e.button !== 0 || !e.isPrimary || e.target.closest('button')) return;
+        start = e;
+        timer = setTimeout(() => { cancel(); open(row); }, 500);
+    }, { passive: true });
+    body.addEventListener('pointermove', e => {
+        if (start && Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) > 9) cancel();
+    }, { passive: true });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) body.addEventListener(type, cancel, { passive: true });
+    body.addEventListener('contextmenu', e => {
+        const row = e.target.closest('.stphone-row[data-line]');
+        if (!row || root.classList.contains('stphone--frozen')) return;
+        e.preventDefault();
+        cancel();
+        open(row);
+    });
+    body.addEventListener('click', e => {
+        if (suppress) { suppress = false; e.preventDefault(); e.stopPropagation(); }
+    }, true);
+}
+
 function buildPanel(mesId, message, block) {
     if (block.screen) return buildScreenPanel(mesId, message, block);
     if (isFeedBlock(block)) return buildFeedPanel(mesId, message, block);
     const ctx = getContext();
-    const st = blockState(message, block.index);
+    const st = blockState(message, block.index, block);
     const canReply = isUserOwner(block.owner, ctx.name1);
     const live = canReply && isLatestFloor(mesId);
 
@@ -1379,6 +1535,7 @@ function buildPanel(mesId, message, block) {
         bar.hidden = true;
         // user 自己发起的对话记在 user 楼层里，那里没有重 roll
         root.append(tray, foot, bar);
+        bindMessageActions(root, message, block.index, input);
         if (!message.is_user) root.append(el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
 
         const submit = () => {
@@ -1562,6 +1719,9 @@ export function restoreAll() {
 }
 
 function freezePanel(root) {
+    painted.delete(root);
+    previews.delete(root);
+    root.querySelector('.stphone-actions')?.remove();
     root.classList.add('stphone--frozen');
     root.querySelector('.stphone-foot')?.remove();
     root.querySelectorAll('.stphone-retry, .stphone-waiting').forEach(node => node.remove());

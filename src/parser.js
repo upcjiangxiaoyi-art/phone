@@ -504,7 +504,36 @@ export function settleRelationReply(state, lines, relations, allowCut = true) {
     return { entries: [...lines.slice(0, cut.at), cut.kind === 'block' ? RELATION_MARKS.theirBlock : RELATION_MARKS.theirDelete], quiet: false };
 }
 
+const RECALLED = /^\[已撤回(?:·尚未交给对方|·对方可能已读)?\]$/;
+
+export function canRecall(line) {
+    return line?.type === 'msg' && !RECALLED.test(line.text) && !['transfer', 'redpacket'].includes(line.card?.kind);
+}
+
+export function quotePrefix(line) {
+    const clean = text => sanitizeText(text).replace(/[\[\]【】<>{}]/g, ' ').replace(/\s+/g, ' ').trim();
+    const text = clean(stripImageUrls(line.text).replace(/^\[引用 [^\]]*\]\s*/, ''));
+    const chars = Array.from(text);
+    return `[引用 ${clean(line.sender)}：${chars.slice(0, 60).join('')}${chars.length > 60 ? '…' : ''}] `;
+}
+
+export function recallMine(text, index, lineIndex, user, expected, waiting) {
+    const block = findPhoneBlocks(text)[index];
+    if (!block || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, user)) return null;
+    const rows = block.body.split('\n');
+    let i = 0;
+    for (const [at, row] of rows.entries()) {
+        const line = parseLine(row);
+        if (!line || i++ !== lineIndex) continue;
+        if (!isMine(line, block, user) || !canRecall(line) || formatLine(line) !== expected || failedAt(parseLines(block.body), lineIndex)) return null;
+        rows[at] = formatLine({ ...line, text: waiting ? '[已撤回·尚未交给对方]' : '[已撤回·对方可能已读]' });
+        return text.slice(0, block.bodyStart) + rows.join('\n') + text.slice(block.bodyEnd);
+    }
+    return null;
+}
+
 function withImage(line) {
+    if (RECALLED.test(line.text)) line.recalled = true;
     const image = parseImage(line.text);
     if (image) line.image = image;
     else {
@@ -775,6 +804,14 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             line = { type: 'msg', time: '', sender: speaker, text: sanitizeText(parsed.text) };
         }
         if (!line.text) return;
+        // 对方只可撤回自己本次输出中的上一句，不能操作旧记录、别人或款项。
+        if (line.text === '[撤回]') {
+            const previous = out.at(-1);
+            if (previous?.sender === line.sender && canRecall(previous) && out.length <= maxLines) {
+                out[out.length - 1] = { type: 'msg', sender: line.sender, time: previous.time, text: '[已撤回]', recalled: true };
+            }
+            return;
+        }
         const action = parseAction(line.text);
         if (action) {
             actions.push(action);

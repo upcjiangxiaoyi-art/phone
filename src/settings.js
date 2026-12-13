@@ -42,6 +42,7 @@ export const defaults = Object.freeze({
     maxTokens: 800,
     temperature: 0.9,
     recentFloors: 6,
+    threadMemory: true,
     includeCard: true,
     includeWorldInfo: true,
     preset: DEFAULT_PRESET,
@@ -168,6 +169,8 @@ const HTML = `
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
+      <nav class="stphone-nav" aria-label="手机设置分类"></nav>
+      <section data-section="基础">
       <label class="checkbox_label"><input type="checkbox" data-k="enabled"><span>启用（把正文里的 &lt;phone&gt; 和微博、热搜这些屏幕画成手机面板）</span></label>
 
       <div class="flex-container">
@@ -190,6 +193,8 @@ const HTML = `
         </select>
       </label>
 
+      </section>
+      <section data-section="回复" hidden>
       <h4>回复用的 API</h4>
       <label>来源
         <select class="text_pole" data-k="apiMode">
@@ -229,14 +234,18 @@ const HTML = `
       <label>发完等几秒再让对方回<input class="text_pole" type="number" min="0" max="60" step="1" data-k="replyDelay"></label>
       <small>在手机面板里发消息后，对方不会马上回：这几秒里接着发，几条会攒在一起，对方一次看完再回，像真人连发那样。正在打下一条时会一直等你（停手半分钟才回）；不想等就点面板里的「发完了」。填 0 就是发一句回一句。</small>
 
+      </section>
+      <section data-section="提示词" hidden>
       <h4>提示词</h4>
       <label>带上最近几楼正文<input class="text_pole" type="number" min="0" max="50" step="1" data-k="recentFloors"></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="threadMemory"><span>跨楼续聊 · 记住上次对话</span></label>
+      <small>用部分较早的正文篇幅带上同一应用、同一个人或同一组群成员上次聊的几句。最近楼数设为 0 或 1 时不回溯。超长对话优先带最近约 6000 字和本轮消息，原文全保留。关掉后按原方式发送。</small>
       <label class="checkbox_label"><input type="checkbox" data-k="includeCard"><span>带上角色卡和 user 设定</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="includeWorldInfo"><span>带上世界书（按最近正文触发）</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="cardsEnabled"><span>对方可以发语音、定位、转账、红包、音乐、链接，也会收下或退还你发的</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="relationEnabled"><span>对方被气狠了也可以把你拉黑、删除（关掉以后只有你能拉黑、删除对方）</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="voiceShowText"><span>语音直接显示文字（不勾就是点「转文字」才显示）</span></label>
-      <label class="checkbox_label"><input type="checkbox" data-k="visionEnabled"><span>识图：你发的图片交给回短信的模型看（模型要能看图；不能就关掉，发图时自己写一句说明）</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="visionEnabled"><span>识图：每轮至多交给回短信的模型看最近 3 张照片，其余保留在手机里（模型要能看图；不能就关掉，发图时自己写一句说明）</span></label>
       <label>插件预设（可用 {{app}} {{contact}} 和酒馆宏）
         <textarea class="text_pole textarea_compact" rows="8" data-k="preset"></textarea>
       </label>
@@ -244,6 +253,8 @@ const HTML = `
         <div class="menu_button menu_button_icon" id="stphone_reset_preset"><i class="fa-solid fa-rotate-left"></i><span>恢复默认预设</span></div>
       </div>
 
+      </section>
+      <section data-section="通讯录" hidden>
       <h4>通讯录（网名和备注）</h4>
       <small>微信、QQ 上每个人都有自己起的网名，你也可以给他们改备注。手机面板上显示的是：备注 &gt; 网名 &gt; 本名。正文里的手机标签照旧写本名，什么都不用改。在聊天里点手机面板的标题也能改。</small>
       <label><span id="stphone_my_nick_label">你的网名</span><input class="text_pole" type="text" id="stphone_my_nick" maxlength="24" placeholder="不填就显示本名"></label>
@@ -255,6 +266,8 @@ const HTML = `
       <label class="checkbox_label"><input type="checkbox" data-k="nickAuto"><span>角色在剧情里自己起网名、改网名（关掉以后只有你点魔法棒或手动填）</span></label>
       <label class="checkbox_label"><input type="checkbox" data-k="contactsInject"><span>把网名和备注告诉主 AI（正文里就能写出“屏幕上亮起的备注是……”这种细节；备注对方不知道）</span></label>
 
+      </section>
+      <section data-section="图片" hidden>
       <h4>图片</h4>
       <label class="checkbox_label"><input type="checkbox" data-k="imageEnabled"><span>对方可以发图片（需要生图接口）</span></label>
       <div data-when="imageEnabled=true">
@@ -333,6 +346,8 @@ const HTML = `
         </div>
       </div>
 
+      </section>
+      <section data-section="外观" hidden>
       <h4>外观</h4>
       <label>皮肤
         <select class="text_pole" data-k="skin">
@@ -350,6 +365,7 @@ const HTML = `
       </label>
       <small>消息多了面板里会滚动，这里选最高能到多高（不会超过屏幕）。旧楼和只读的面板会比这个矮一点。</small>
       <small>想自己调色，在酒馆「自定义 CSS」里覆盖 .stphone 上的 --stphone-* 变量即可。</small>
+      </section>
     </div>
   </div>
 </div>`;
@@ -420,6 +436,25 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
     const root = host.querySelector('.stphone-settings');
     const settings = getSettings();
     const toastr = globalThis.toastr;
+    // 分类切换只动 hidden，保留表单节点、文件选择和未保存的输入。
+    const nav = root.querySelector('.stphone-nav');
+    const sections = [...root.querySelectorAll('section[data-section]')];
+    for (const section of sections) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'menu_button';
+        button.textContent = section.dataset.section;
+        button.setAttribute('aria-pressed', String(!section.hidden));
+        button.addEventListener('click', () => {
+            if (!section.hidden) return;
+            sections.forEach((item, i) => {
+                item.hidden = item !== section;
+                nav.children[i].setAttribute('aria-pressed', String(!item.hidden));
+            });
+            if (section.dataset.section === '图片') catchUp();
+        });
+        nav.append(button);
+    }
 
     // 手机单独用画笺的哪个 API 预设。选项是画笺里现有的预设，随时会变，每次都重新读
     const presetPick = root.querySelector('#stphone_atelier_preset');

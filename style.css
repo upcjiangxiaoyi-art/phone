@@ -3241,3 +3241,68 @@ img.stphone-zoom {
 .stphone-contact-row .text_pole {
     margin: 0;
 }
+
+
+/* 手机设置分类与按需打开的聊天记录 */
+.stphone-settings section[hidden] { display: none !important; }
+.stphone-settings .stphone-nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(4.4em, 1fr));
+    gap: .3em;
+    margin: .5em 0;
+}
+.stphone-nav .menu_button,
+.stphone-history .menu_button {
+    margin: 0;
+    min-height: 2.5em;
+    width: auto;
+    font: inherit;
+    color: inherit;
+    flex-shrink: 0;
+}
+.stphone-nav [aria-pressed="true"] { box-shadow: inset 0 -3px currentColor; font-weight: bold; }
+.stphone-history { text-align: left; min-width: 0; }
+.stphone-history summary { cursor: pointer; padding: .6em .2em; }
+.stphone-history-tools, .stphone-history-item {
+    display: flex;
+    align-items: center;
+    gap: .4em;
+    padding: .4em 0;
+    overflow-wrap: anywhere;
+}
+.stphone-history-tools input { flex: 1; min-width: 0; }
+.stphone-history-list { max-height: 38vh; overflow-y: auto; overscroll-behavior: contain; }
+.stphone-history-item { border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
+.stphone-history-item > :first-child { flex: 1; min-width: 0; }
+.stphone-history-item .stphone-thread { text-align: left; display: block; }
+.stphone-history-item small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: .76; }
+
+.stphone:not(.stphone--frozen) .stphone-row[data-line] .stphone-msg { -webkit-touch-callout: none; }
+.stphone-quoted {
+    display: block;
+    font-size: .83em;
+    border-inline-start: 2px solid currentColor;
+    padding-inline-start: .55em;
+    margin-bottom: .35em;
+    opacity: .73;
+}
+.stphone .stphone-recalled { justify-content: center; }
+.stphone-recalled .stphone-msg { align-items: center; }
+.stphone-recalled .stphone-name { display: none; }
+.stphone-actions {
+    display: flex;
+    justify-content: center;
+    gap: .5em;
+    padding: .3em;
+    background: var(--stphone-head-bg);
+    border-top: 1px solid var(--stphone-border);
+}
+.stphone-actions button {
+    background: transparent;
+    border: 0;
+    color: var(--stphone-text);
+    min-height: 44px;
+    padding: .4em .65em;
+    font: inherit;
+    cursor: pointer;
+}

@@ -56,10 +56,11 @@ test('senderAliases：模型把发送者写成网名、备注、别名时换回�
 
 test('bookPrompt：告诉主 AI 网名和备注，标签里照旧写本名', () => {
     const text = bookPrompt(book, { userName: '江小漪', myNick: '实乃梨' });
+    assert.match(text, /江小漪 的手机优先显示备注，否则显示网名。备注仅本人可见/);
     assert.match(text, /^<手机通讯录>\n/);
-    assert.match(text, /- 斯长留：网名「S\.」；江小漪 给的备注「大笨蛋」\n/);
+    assert.match(text, /- 斯长留：网名「S\.」；备注「大笨蛋」\n/);
     assert.match(text, /- 陆羽：网名「羽毛不会飞」\n/);
-    assert.match(text, /- 周姐：江小漪 给的备注「房东」\n/);
+    assert.match(text, /- 周姐：备注「房东」\n/);
     assert.doesNotMatch(text, /没名字/);
     assert.match(text, /江小漪 自己的网名：「实乃梨」/);
     assert.match(text, /永远写本名，不要写网名和备注。\n<\/手机通讯录>$/);

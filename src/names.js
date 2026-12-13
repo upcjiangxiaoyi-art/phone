@@ -219,17 +219,17 @@ const named = (book) => (Array.isArray(book) ? book : [])
  */
 export function bookPrompt(book, { userName = '', myNick = '', auto = false } = {}) {
     const user = userName || 'user';
-    const rows = named(book).map((entry) => `- ${entry.name}：${[entry.nick && `网名「${entry.nick}」`, entry.remark && `${user} 给的备注「${entry.remark}」`].filter(Boolean).join('；')}`);
+    const rows = named(book).map((entry) => `- ${entry.name}：${[entry.nick && `网名「${entry.nick}」`, entry.remark && `备注「${entry.remark}」`].filter(Boolean).join('；')}`);
     const mine = cleanName(myNick);
     if (!rows.length && !mine && !auto) return '';
     return [
         '<手机通讯录>',
-        `${user} 手机上各人的名字。网名是各人自己起的，谁看到的都是它；备注是 ${user} 自己改的，只有 ${user} 的手机上看得到，对方并不知道，除非亲眼看到 ${user} 的手机。`,
+        `网名公开。${user} 的手机优先显示备注，否则显示网名。备注仅本人可见，旁人除非亲眼看到手机才知道。`,
         ...rows,
         !rows.length && '（现在还没有人有网名或备注）',
         mine && `${user} 自己的网名：「${mine}」`,
-        `这些名字只在正文叙述里自然地用：${user} 手机上亮起来的是备注，没有备注的是网名；别人搜到、看到的是网名。<phone> 标签里的 contact、members 和每一行的发送者永远写本名，不要写网名和备注。`,
-        auto && `网名由各人自己决定：单聊的 <phone> 标签可以多写一个 nick="网名"，写的是 contact 这个人自己起的网名，比如 <phone app="微信" owner="user" contact="本名" nick="TA 的网名">（群聊、朋友圈不写）。上面还没有网名的人第一次发来消息时，按人设替 TA 起一个写上：像 TA 自己会起的，符合性格、年龄和审美，不超过 12 个字，一般不直接用本名。已经有网名的人不用再写 nick；只有剧情里 TA 真的把网名改了（心情、处境有了大变化，很少），才写上新的——这时 contact 还是写本名，新网名只写在 nick 里，不要把新网名写进 contact。`,
+        '正文可用上述称呼。<phone> 的 contact、members 和发送者永远写本名，不要写网名和备注。',
+        auto && '仅单聊用 nick="网名" 标记 contact 自取的网名。还没有网名的人第一次发来消息时按性格、年龄、审美起名，12 字以内，通常不用本名。已有网名只在剧情中本人确实改名时写新 nick，contact 仍写本名。',
         '</手机通讯录>',
     ].filter(Boolean).join('\n');
 }

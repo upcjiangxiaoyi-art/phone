@@ -1,5 +1,6 @@
 // user 主动发消息用到的界面：发消息的小弹窗，和一键装快捷回复。
 
+import { readThread, threadRefs } from './threads.js';
 import { composeCard, formatImage } from './parser.js';
 import { recentStickers } from './stickers.js';
 import { getContext, getSettings, saveSettings } from './settings.js';
@@ -12,10 +13,11 @@ export function captureDraft(box) {
     const last = ctx.chat.at(-1);
     const swipe = last?.swipe_id;
     const value = box?.value;
-    const chatId = ctx.chatId;
+    const { chatId, chat, name1, characterId, groupId } = ctx;
+    const sameChat = now => now.chat === chat && now.chatId === chatId && now.name1 === name1 && now.characterId === characterId && now.groupId === groupId;
     const current = () => {
         const now = getContext();
-        return now.chatId === chatId && now.chat.at(-1) === last && last?.swipe_id === swipe;
+        return sameChat(now) && now.chat.at(-1) === last && last?.swipe_id === swipe;
     };
     return {
         check() {
@@ -25,7 +27,7 @@ export function captureDraft(box) {
             return input === box && input.value === value;
         },
         clear() {
-            if (getContext().chatId !== chatId || !box || !this.matches(box)) return;
+            if (!sameChat(getContext()) || !box || !this.matches(box)) return;
             box.value = '';
             box.dispatchEvent(new Event('input', { bubbles: true }));
         },
@@ -106,6 +108,122 @@ function storyField(value, other) {
         });
     }
     return { input, wrap, swap };
+}
+
+// 打开才读索引，关闭即释放。列表和单个会话都分页，搜索只在提交时执行。
+function historyDrawer(ctx, manage, pick, jump) {
+    const drawer = el('details', 'stphone-history');
+    const summary = el('summary', '', '聊天记录');
+    const content = el('div', 'stphone-history-content');
+    drawer.append(summary, content);
+    const button = (label, run) => {
+        const node = el('button', 'menu_button', label);
+        node.type = 'button';
+        node.addEventListener('click', () => {
+            try { manage.check(); run(); }
+            catch (err) { content.textContent = err.message; }
+        });
+        return node;
+    };
+    drawer.addEventListener('toggle', () => {
+        content.replaceChildren();
+        if (!drawer.open) return;
+        try { manage.check(); } catch (e) { content.textContent = e.message; return; }
+        const hidden = new Set(manage.hidden());
+        const threads = new Map();
+        for (const ref of threadRefs(ctx)) {
+            if (hidden.has(ref.contact)) continue;
+            if (!threads.has(ref.key)) threads.set(ref.key, { ...ref, refs: [] });
+            threads.get(ref.key).refs.push(ref);
+        }
+        const pins = () => Array.isArray(ctx.chatMetadata?.stphone_pins) ? ctx.chatMetadata.stphone_pins : [];
+        const tools = el('div', 'stphone-history-tools');
+        const search = el('input', 'text_pole');
+        search.type = 'search';
+        search.placeholder = '搜人名、应用或消息';
+        const list = el('div', 'stphone-history-list');
+        let opened = null;
+        const show = () => {
+            list.replaceChildren();
+            const query = search.value.trim().toLowerCase();
+            const matches = text => text.toLowerCase().includes(query);
+            const pinned = new Set(pins());
+            const items = [...threads.values()].sort((a, b) => Number(pinned.has(b.key)) - Number(pinned.has(a.key)));
+            const label = c => c.app + ' · ' + c.contact + (c.group ? '（群）' : '');
+            const open = c => { opened = c; show(); };
+            if (opened) {
+                const actions = el('div', 'stphone-history-tools');
+                actions.append(button('返回', () => open(null)), el('strong', '', label(opened)), button('续聊', () => {
+                    drawer.open = false;
+                    pick(opened);
+                }));
+                list.append(actions);
+                if (opened.members.length) list.append(el('small', '', opened.members.join('、')));
+            }
+            const byName = opened && matches(label(opened));
+            function* results() {
+                if (opened) {
+                    for (const ref of opened.refs) {
+                        const lines = readThread(ctx, ref);
+                        for (let i = lines.length - 1; i >= 0; i--) {
+                            if (byName || matches(lines[i])) yield { ref, text: lines[i] };
+                        }
+                    }
+                    return;
+                }
+                for (const item of items) {
+                    if (matches(label(item))) yield { item, text: readThread(ctx, item).at(-1) ?? '' };
+                    else for (const ref of item.refs) {
+                        const text = readThread(ctx, ref).findLast(matches);
+                        if (text) { yield { item, text }; break; }
+                    }
+                }
+            }
+            const iterator = results();
+            let next = iterator.next();
+            if (next.done) list.append(el('small', '', query ? '没找到匹配的聊天' : '还没有可查看的对话'));
+            const more = button('查看更多', () => page());
+            const page = () => {
+                more.remove();
+                for (let n = 0; n < 20 && !next.done; n++, next = iterator.next()) {
+                    const { item, text, ref } = next.value;
+                    const row = el('div', 'stphone-history-item');
+                    if (item) {
+                        const entry = button(label(item), () => open(item));
+                        entry.classList.add('stphone-thread');
+                        entry.append(el('small', '', text.slice(0, 100)));
+                        row.append(entry);
+                        if (ctx.chatMetadata) row.append(button(pinned.has(item.key) ? '取消置顶' : '置顶', () => {
+                            const keys = pins().filter(k => k !== item.key);
+                            if (!pinned.has(item.key)) keys.unshift(item.key);
+                            ctx.chatMetadata.stphone_pins = keys.slice(0, 50);
+                            (ctx.saveMetadataDebounced ?? ctx.saveMetadata)?.();
+                            show();
+                        }));
+                    } else {
+                        const link = button('#' + ref.id, () => jump(ref));
+                        link.title = '定位原楼';
+                        row.append(el('span', '', text), link);
+                    }
+                    list.append(row);
+                }
+                if (!next.done) list.append(more);
+            };
+            page();
+        };
+        const submit = button('搜索', show);
+        search.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.isComposing) return;
+            e.preventDefault();
+            e.stopPropagation();
+            submit.click();
+        });
+        search.addEventListener('search', () => { if (!search.value) submit.click(); });
+        tools.append(search, submit);
+        content.append(tools, list);
+        show();
+    });
+    return drawer;
 }
 
 /** 和 field 一样的排版，但里面是一排按钮，不能包在 label 里（点标题会误触第一个按钮）。 */
@@ -342,7 +460,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
             chip.addEventListener('click', () => (managing ? tidy(c) : pick(c)));
             chips.append(chip);
         }
-        if (manage && (managing || shown.length)) {
+        if (manage && (managing || shown.length || manage.hasHidden?.())) {
             manageBtn.textContent = managing ? '整理好了' : '整理';
             manageBtn.classList.toggle('stphone-compose-kind--on', managing);
             chips.append(manageBtn);
@@ -442,6 +560,22 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     toInput.addEventListener('input', follow);
     appInput.addEventListener('input', follow);
 
+    let destination;
+    let popup;
+    const jump = ref => {
+        const target = document.querySelector(`#chat .mes[mesid="${ref.id}"] .stphone[data-block="${ref.index}"]`);
+        if (!target) {
+            globalThis.toastr?.info?.(`第 ${ref.id} 楼还没加载。可以在这里看记录，或在酒馆上翻加载原楼。`, '互动手机');
+            return;
+        }
+        if (!popup?.completeCancelled) {
+            target.scrollIntoView({ block: 'center' });
+            globalThis.toastr?.info?.('已定位，关闭弹窗即可查看', '互动手机');
+            return;
+        }
+        destination = target;
+        popup.completeCancelled();
+    };
     const error = el('div', 'stphone-compose-error');
     root.append(
         story.wrap,
@@ -449,6 +583,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         field('发给谁', toInput),
         chips,
         manageBox,
+        ...(manage?.hidden ? [historyDrawer(ctx, manage, pick, jump)] : []),
         group('发什么', kinds),
         photoField,
         noteField,
@@ -510,7 +645,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
         okButton: '发送',
         cancelButton: '取消',
-        onOpen: () => (toInput.value ? body() : toInput).focus(),
+        onOpen: instance => { popup = instance; (toInput.value ? body() : toInput).focus(); },
         onClosing: (popup) => {
             if (popup.result !== ctx.POPUP_RESULT.AFFIRMATIVE) return true;
             const v = read();
@@ -520,6 +655,10 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         },
     });
     if (preview) URL.revokeObjectURL(preview);
+    if (destination) {
+        requestAnimationFrame(() => destination.scrollIntoView({ block: 'center' }));
+        return null;
+    }
     if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
     const { problem: _ok, ...result } = read();
     // 记住这次的选择，下次不用再选
@@ -573,7 +712,7 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
     photoRow.append(thumb, pick, drop, picker);
     const noteInput = el('input', 'text_pole');
     noteInput.type = 'text';
-    noteInput.placeholder = '没开识图：好友看不到照片，只知道你写的这句话';
+    noteInput.placeholder = vision ? '可选，主 AI 只读说明，不单独调用识图' : '没开识图：好友看不到照片，只知道你写的这句话';
     const noteField = field('照片里是什么', noteInput);
     noteField.hidden = true;
     const drawInput = el('input', 'text_pole');
@@ -603,10 +742,13 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
         else thumb.removeAttribute('src');
         pick.textContent = file ? '换一张' : '选一张照片';
         drop.hidden = !file;
-        noteField.hidden = !file || vision;
+        noteField.hidden = !file || (vision && replySelect.value === 'phone');
         // 配了照片就不用再画了
         drawField.hidden = !canDraw || !!file;
     };
+    replySelect.addEventListener('change', () => {
+        noteField.hidden = !file || (vision && replySelect.value === 'phone');
+    });
     pick.addEventListener('click', () => picker.click());
     picker.addEventListener('change', () => {
         file = picker.files?.[0] ?? null;

@@ -10,11 +10,14 @@ import { addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, men
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers, stripWrappers,
+    floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, recallMine, sanitizeText, setCardState, participants, settleMine, settleRelationReply, splitMembers, stripImageUrls, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
-import { blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
-import { blockImages, imageTarget, locateImage, writeImage } from './src/image-slots.js';
+import { aliasUndo } from './src/undo.js';
+import { threadKey } from './src/threads.js';
+import { panelKey, saveQueue } from './src/runtime.js';
+import { reconcileFloor, blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { blockImages, finishPhotos, imageTarget, locateImage, writeImage } from './src/image-slots.js';
 import { autoPicks, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
@@ -38,38 +41,88 @@ function commit(message, text) {
 }
 
 /** 同一段聊天内的后台存档依序写入。失败只重试存档，不重新发消息或付费生成。 */
-const saves = new WeakMap();
-function saveChanges(message) {
-    const { chat } = getContext();
-    const previous = saves.get(chat) ?? Promise.resolve();
-    const pending = previous.then(async () => {
-        const ctx = getContext();
-        if (!ctx.chat.includes(message)) return;
-        try {
-            await ctx.saveChat();
-            return true;
-        } catch (err) {
-            console.error(LOG, '保存聊天失败', err);
-            if (getContext().chat.includes(message)) {
-                globalThis.toastr?.error('当前页面的改动还没保存。点此重试保存，先别刷新或切换聊天。', '互动手机', {
-                    timeOut: 0,
-                    extendedTimeOut: 0,
-                    closeButton: true,
-                    onclick: async () => {
-                        if (!getContext().chat.includes(message)) return;
-                        if (await saveChanges(message)) notify('success', '聊天已保存');
-                    },
-                });
-            }
+const enqueueSave = saveQueue(async (chat, batch) => {
+    const ctx = getContext();
+    if (ctx.chat !== chat) return false;
+    const message = [...batch].find(m => chat.includes(m));
+    if (!message) return false;
+    try {
+        await ctx.saveChat();
+        return true;
+    } catch (err) {
+        console.error(LOG, '保存聊天失败', err);
+        if (getContext().chat.includes(message)) {
+            globalThis.toastr?.error('当前页面的改动还没保存。点此重试保存，先别刷新或切换聊天。', '互动手机', {
+                timeOut: 0,
+                extendedTimeOut: 0,
+                closeButton: true,
+                onclick: async () => {
+                    if (!getContext().chat.includes(message)) return;
+                    if (await saveChanges(message)) notify('success', '聊天已保存');
+                },
+            });
         }
-    });
-    saves.set(chat, pending);
-    return pending;
+    }
+    return false;
+});
+
+function saveChanges(message) {
+    return enqueueSave(getContext().chat, message);
+}
+
+// 只让原来的聊天和分支接手剧情。停止、切换、重新开写都会使旧预约失效。
+let storyEpoch = 0;
+function storyOrigin() {
+    const { chatId, chat, name1, characterId, groupId } = getContext();
+    const epoch = storyEpoch;
+    return () => {
+        const now = getContext();
+        return epoch === storyEpoch && now.chat === chat && now.chatId === chatId && now.name1 === name1
+            && now.characterId === characterId && now.groupId === groupId && getSettings().enabled && !document.body.dataset.generating;
+    };
+}
+
+function cancelDelayedReplies() {
+    for (const st of [...waiters]) {
+        const { message, blockIndex } = st.waiting;
+        cancelWait(st);
+        if (getContext().chat.at(-1) === message && getSettings().enabled) refreshPanel(message, blockIndex);
+    }
+}
+
+function scheduleStory(message, current) {
+    if (!current()) return;
+    const swipe = message.swipe_id;
+    const original = stripImageUrls(message.mes);
+    cancelDelayedReplies();
+    setTimeout(async () => {
+        if (!current() || !stillLive(message, swipe) || stripImageUrls(message.mes) !== original) return;
+        storyEpoch++;
+        try { await getContext().generate('normal'); }
+        catch (err) { notify('error', `消息已写入，主 AI 没能接着写。${err?.message ?? err}`); }
+    }, 100);
 }
 
 /** 对话和动态只在原来的最新楼接收回复，图片可以补到旧楼，但不能跨分支。 */
 function stillLive(message, swipe) {
     return getContext().chat.at(-1) === message && message.swipe_id === swipe && getSettings().enabled;
+}
+
+// 模型读上下文、读图、流式输出期间，聊天或人设都可能被切换。
+// 正文没变时不重复解析长线程；图回填等变动只重新校验一次收件人。
+function replyGuard(message, index, swipe, controller) {
+    const { chat, chatId, name1, characterId, groupId } = getContext();
+    let text = message.mes;
+    const key = panelKey(findPhoneBlocks(text)[index], swipe, name1);
+    return () => {
+        const now = getContext();
+        if (!key || controller.signal.aborted || now.chat !== chat || now.chatId !== chatId || now.name1 !== name1
+            || now.characterId !== characterId || now.groupId !== groupId || !stillLive(message, swipe)) return false;
+        if (message.mes === text) return true;
+        if (panelKey(findPhoneBlocks(message.mes)[index], swipe, name1) !== key) return false;
+        text = message.mes;
+        return true;
+    };
 }
 
 /** 表情包库里（或者这段聊天里）有没有同样描述的表情包，有就返回那张图的地址。 */
@@ -292,6 +345,7 @@ async function requestReply(message, blockIndex, earlierSave) {
     if (st.pending || !stillLive(message, swipe)) return;
     const controller = new AbortController();
     controllers.add(controller);
+    const current = replyGuard(message, blockIndex, swipe, controller);
     st.pending = controller;
     st.preview = [];
     st.error = '';
@@ -309,14 +363,15 @@ async function requestReply(message, blockIndex, earlierSave) {
         if (st.pending !== controller) return;
         st.pending = null;
         st.preview = [];
-        refreshPanel(message, blockIndex);
+        if (getSettings().enabled && getContext().chat.includes(message)) refreshPanel(message, blockIndex);
     };
 
     try {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, allowedSenders, photos: attached, relation, allowCut, nickFor } = await buildMessages(mesId, blockIndex);
+        const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, nickFor } = await buildMessages(mesId, blockIndex);
+        if (!current()) return;
         const replyOptions = { contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
@@ -326,20 +381,20 @@ async function requestReply(message, blockIndex, earlierSave) {
             last.content = [{ type: 'text', text: last.content }, ...urls.map((url) => ({ type: 'image_url', image_url: { url } }))];
         }
 
-        if (controller.signal.aborted || !stillLive(message, swipe)) return;
+        if (!current()) return;
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
                 latest = full;
                 frame ||= requestAnimationFrame(() => {
                     frame = 0;
-                    if (st.pending !== controller || controller.signal.aborted || !stillLive(message, swipe)) return;
+                    if (st.pending !== controller || !current()) return;
                     st.preview = parseReply(latest, { ...replyOptions, partial: true }).lines;
                     refreshPreview(message, blockIndex);
                 });
             },
         });
-        if (controller.signal.aborted || !stillLive(message, swipe)) return;
+        if (!current()) return;
 
         const parsed = parseReply(raw, replyOptions);
         const { dropped, actions, seen } = parsed;
@@ -361,9 +416,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         const mineLine = (l) => l.sender === ME || l.sender === ctx.name1;
         for (const action of actions) text = settleMine(text, target.index, action, mineLine) ?? text;
         // 这次附给模型看的图：按顺序记上它写的描述。它没写描述的也不再重发，免得每次回复都带着图
-        attached.forEach((url, i) => {
-            text = setImageDesc(text, target.index, url, seen[i] || '图片') ?? text;
-        });
+        text = finishPhotos(text, target.index, slots, seen);
         commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
         written = true;
         // 一次回复只自动出第一张照片、第一个没见过的表情包（库里有的表情包直接贴上）；
@@ -376,7 +429,7 @@ async function requestReply(message, blockIndex, earlierSave) {
             requestImages(message, photos, true);
         }
     } catch (err) {
-        if (err?.name !== 'AbortError') {
+        if (current() && st.pending === controller && err?.name !== 'AbortError') {
             st.error = String(err?.message ?? err) + (withPhotos ? '（这次带了你发的图片：回短信的模型要能看图，不能的话到设置里关掉「识图」）' : '');
             console.error(LOG, '回复失败', err);
         }
@@ -385,7 +438,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         release();
     }
 
-    if (renamed) await setStoryNick(renamed.name, renamed.nick);
+    if (written && renamed) await setStoryNick(renamed.name, renamed.nick);
     if (written) {
         await earlierSave;
         if (getContext().chat.includes(message)) await saveChanges(message);
@@ -411,9 +464,15 @@ function replyNow(message, blockIndex) {
     const waiting = st.waiting;
     if (!waiting) return;
     cancelWait(st);
+    if (waiting.key !== panelKey(findPhoneBlocks(message.mes)[blockIndex], message.swipe_id, getContext().name1)
+        || document.body.dataset.generating || !getSettings().enabled) {
+        reconcileFloor(message, cancelWait);
+        if (getSettings().enabled) refreshPanel(message, blockIndex);
+        return;
+    }
     const ctx = getContext();
     // 等的这会儿剧情已经往下走了（发了新楼层）或者这一楼没了：这几条交给主 AI，不再单独回
-    if (ctx.chat.indexOf(message) !== ctx.chat.length - 1) {
+    if (ctx.chat.at(-1) !== message) {
         refreshPanel(message, blockIndex);
         return;
     }
@@ -424,7 +483,7 @@ function replyNow(message, blockIndex) {
  * user 的消息已经写进正文：过几秒再让对方回。这几秒里接着发，就攒在一起回，像对方一次发好几条那样。
  * 输入框里还有字（正在打下一条）时继续等，停手半分钟才回。
  */
-function scheduleReply(message, blockIndex, saved) {
+function scheduleReply(message, blockIndex, saved, start) {
     const st = blockState(message, blockIndex);
     const delay = replyDelayMs();
     if (!delay) {
@@ -439,10 +498,10 @@ function scheduleReply(message, blockIndex, saved) {
             waiting.timer = setTimeout(fire, Math.max(TYPING_HOLD_MS - idle, 500));
             return;
         }
-        replyNow(message, blockIndex);
+        if (st.waiting?.fire === fire) replyNow(message, blockIndex);
     };
     clearTimeout(st.waiting?.timer);
-    st.waiting = { saved, fire, typedAt: st.waiting?.typedAt ?? 0, timer: setTimeout(fire, delay) };
+    st.waiting = { start: st.waiting?.start ?? start, saved, fire, message, blockIndex, key: panelKey(findPhoneBlocks(message.mes)[blockIndex], message.swipe_id, getContext().name1), typedAt: st.waiting?.typedAt ?? 0, timer: setTimeout(fire, delay) };
     waiters.add(st);
     refreshPanel(message, blockIndex);
     return undefined;
@@ -476,9 +535,14 @@ function onSend(message, blockIndex, input, { now = false } = {}) {
         syncLiveFloor();
         return;
     }
-    if (block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1) || blockState(message, blockIndex).pending) return false;
+    if (!getSettings().enabled || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1) || blockState(message, blockIndex).pending) return false;
+    if (document.body.dataset.generating) {
+        notify('info', '主 AI 正在写，等它写完再发');
+        return false;
+    }
     // input 是输入框里的字；也可以直接给已经拼好的"我"行（发图片时用）
-    const mine = Array.isArray(input) ? input : buildMyLines(input, parseLines(block.body));
+    const existing = parseLines(block.body);
+    const mine = Array.isArray(input) ? input : buildMyLines(input, existing);
     if (!mine.length) return;
     // "我"写的 [图片：画面描述]、[表情包：样子]：发出去就开始画；库里有的表情包直接带上图
     const drawing = getSettings().imageEnabled;
@@ -515,7 +579,7 @@ function onSend(message, blockIndex, input, { now = false } = {}) {
         cancelWait(blockState(message, blockIndex));
         requestReply(message, blockIndex, saved);
     } else {
-        scheduleReply(message, blockIndex, saved);
+        scheduleReply(message, blockIndex, saved, existing.length);
     }
     return true;
 }
@@ -684,6 +748,7 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
     if (st.pending || !stillLive(message, swipe)) return;
     const controller = new AbortController();
     controllers.add(controller);
+    const current = replyGuard(message, blockIndex, swipe, controller);
     st.pending = controller;
     st.feedPost = postIndex;
     st.preview = [];
@@ -701,14 +766,15 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
         if (st.pending !== controller) return;
         st.pending = null;
         st.preview = [];
-        refreshPanel(message, blockIndex);
+        if (getSettings().enabled && getContext().chat.includes(message)) refreshPanel(message, blockIndex);
     };
 
     try {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, post, photos, excluded, block: original } = await buildFeedMessages(mesId, blockIndex, postIndex);
+        const { messages, post, photos, slots, excluded, block: original } = await buildFeedMessages(mesId, blockIndex, postIndex);
+        if (!current()) return;
         const options = { meNames: [ME, ctx.name1], excluded };
         if (photos.length) {
             withPhotos = true;
@@ -716,20 +782,20 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
             const last = messages.at(-1);
             last.content = [{ type: 'text', text: last.content }, ...urls.map((url) => ({ type: 'image_url', image_url: { url } }))];
         }
-        if (controller.signal.aborted || !stillLive(message, swipe)) return;
+        if (!current()) return;
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
                 latest = full;
                 frame ||= requestAnimationFrame(() => {
                     frame = 0;
-                    if (st.pending !== controller || controller.signal.aborted || !stillLive(message, swipe)) return;
+                    if (st.pending !== controller || !current()) return;
                     st.preview = parseFeedReply(latest, { ...options, partial: true }).comments;
                     refreshPreview(message, blockIndex);
                 });
             },
         });
-        if (controller.signal.aborted || !stillLive(message, swipe)) return;
+        if (!current()) return;
 
         const { likes, comments, seen, dropped, hidden } = parseFeedReply(raw, options);
         if (!likes.length && !comments.length && !seen.length) {
@@ -743,16 +809,14 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
         st.feedPost = at;
         let text = message.mes;
         // 这次附给模型看的配图：记上它写的描述；它没写的也不再重发
-        photos.forEach((url, i) => {
-            text = setImageDesc(text, blockIndex, url, seen[i] || '图片') ?? text;
-        });
+        text = finishPhotos(text, blockIndex, slots, seen, at);
         const old = new Set(parseFeed(block.body).posts[at].likes);
         text = addLikes(text, blockIndex, at, likes.filter((name) => !old.has(name))) ?? text;
         text = addComments(text, blockIndex, at, comments.map(({ sender, to, text: said }) => ({ sender, to, text: said }))) ?? text;
         commit(message, text);
         written = true;
     } catch (err) {
-        if (err?.name !== 'AbortError') {
+        if (current() && st.pending === controller && err?.name !== 'AbortError') {
             st.error = String(err?.message ?? err) + (withPhotos ? '（这次带了你配的图：回短信的模型要能看图，不能的话到设置里关掉「识图」）' : '');
             console.error(LOG, '朋友圈回应失败', err);
         }
@@ -784,14 +848,18 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
     const drawn = file ? '' : sanitizeText(imageDesc).replace(/[[\]【】]/g, ' ').trim();
     if (!said && !file && !drawn) throw new Error('还没写要发什么');
 
+    const current = storyOrigin();
     const origin = captureDraft(null);
     const images = [];
     if (file) {
         const vision = !!settings.visionEnabled;
         const note = sanitizeText(photoNote).replace(/[[\]【】]/g, ' ').trim();
         if (!vision && !note) throw new Error('没开识图时要写一句照片里是什么，好友只能靠这句话知道');
-        images.push({ desc: vision ? UNSEEN : note, url: await saveUserPhoto(file) });
+        const url = await saveUserPhoto(file);
         origin.check();
+        // 主 AI / 草稿模式不另发识图请求，也不留待下次评论补传的标记。
+        const desc = vision && mode === 'phone' ? UNSEEN : note || '图片';
+        images.push({ desc, url });
     } else if (drawn) {
         images.push({ desc: drawn });
     }
@@ -802,17 +870,20 @@ async function postMoment({ text, file, photoNote, imageDesc, location, reply, t
     // 前面的正文（旁白、对白）和这条动态发在同一楼，正文在前
     const block = lead ? `${lead}\n\n${feed}` : feed;
 
+    if (!current()) throw new Error('聊天状态已改变，未发送');
     if (mode === 'none') {
         putInBox(block, draft);
         return;
     }
-    const message = await postUserFloor(block);
+    if (mode === 'story') cancelDelayedReplies();
+    const { message, saved } = await postUserFloor(block);
+    if (!current() || !saved) return;
     const posted = findPhoneBlocks(message?.mes ?? '').at(-1);
     if (!posted || !isFeedBlock(posted) || ctx.chat.at(-1) !== message) throw new Error('动态发出去了，但没能变成朋友圈（可能被别的正则或扩展改过）');
     // 让生图接口画的配图：发出去就开始画，不用再点
     if (drawn && settings.imageEnabled) requestImage(message, posted.index, drawn);
     if (mode === 'phone') requestFeedReply(message, posted.index, parseFeed(posted.body).posts.length - 1);
-    else setTimeout(() => ctx.generate('normal'), 100);
+    else scheduleStory(message, current);
 }
 
 /** /moment 命令：写了内容就直接发，没写就弹窗（可以配图、写位置）。 */
@@ -865,17 +936,26 @@ async function postUserFloor(text) {
     }
     origin.check();
     // 发送函数本身失败时不再重复追加一楼。
-    if (typeof tavern?.sendMessageAsUser === 'function') return await tavern.sendMessageAsUser(text, '');
+    if (!getSettings().enabled || document.body.dataset.generating) throw new Error('聊天状态已改变，未发送');
+    if (typeof tavern?.sendMessageAsUser === 'function') {
+        const oldLength = ctx.chat.length;
+        const sent = await tavern.sendMessageAsUser(text, '');
+        const message = sent?.mes ? sent : ctx.chat.length === oldLength + 1 ? ctx.chat[oldLength] : null;
+        if (!message?.is_user) throw new Error('酒馆没有确认发送，请先检查当前楼层');
+        return { message, saved: true };
+    }
     const message = { name: ctx.name1, is_user: true, is_system: false, send_date: ctx.humanizedDateTime?.() ?? new Date().toISOString(), mes: text, extra: {} };
     ctx.chat.push(message);
     const mesId = ctx.chat.length - 1;
-    await saveChanges(message);
-    if (!getContext().chat.includes(message)) throw new Error('已切换聊天');
+    const swipe = message.swipe_id;
+    const saved = await saveChanges(message);
+    if (!stillLive(message, swipe)) return { message, saved: false };
     const events = ctx.event_types ?? ctx.eventTypes;
     await ctx.eventSource.emit(events.MESSAGE_SENT, mesId);
+    if (!stillLive(message, swipe)) return { message, saved: false };
     ctx.addOneMessage(message);
     await ctx.eventSource.emit(events.USER_MESSAGE_RENDERED, mesId);
-    return message;
+    return { message, saved: !!saved && stillLive(message, swipe) };
 }
 
 const HIDDEN_KEY = 'stphone_hidden_contacts';
@@ -909,7 +989,7 @@ function contactChoices({ all = false } = {}) {
     const seen = new Map();
     for (const c of knownContacts(ctx.chat, ctx.name1, 40)) {
         const contact = c.members.length ? c.contact : realName(book, c.contact);
-        const key = JSON.stringify([c.app, contact]);
+        const key = threadKey({ ...c, contact });
         if (!seen.has(key)) seen.set(key, { ...c, contact, hidden: gone.has(contact) });
     }
     const list = all ? [...seen.values()] : [...seen.values()].filter((c) => !c.hidden).slice(0, 8);
@@ -918,6 +998,9 @@ function contactChoices({ all = false } = {}) {
         : [ctx.characters?.[ctx.characterId]?.name];
     for (const name of names) {
         if (name && !list.some((c) => c.contact === name) && (all || !gone.has(name))) list.push({ contact: name, app: '', members: [], hidden: gone.has(name) });
+    }
+    if (all) for (const contact of gone) {
+        if (!list.some(c => c.contact === contact)) list.push({ contact, app: '', members: [], hidden: true });
     }
     return list;
 }
@@ -974,6 +1057,7 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
     if (ctx.characterId === undefined && !ctx.groupId) throw new Error('先打开一段聊天');
     if (document.body.dataset.generating) throw new Error('主 AI 正在写，等它写完再发');
+    const current = storyOrigin();
     const typed = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
     if (!typed) throw new Error('还没写发给谁');
     // 填的是网名、备注：标签里还是写本名（群名不动）
@@ -1002,6 +1086,7 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
         text = [formatImage(desc, url), String(text ?? '').trim()].filter(Boolean).join('\n');
     }
     // 库里有的表情包直接带上图
+    if (!current()) throw new Error('聊天状态已改变，未发送');
     if (settings.imageEnabled) text = fillStickers(text);
     const lastId = ctx.chat.length - 1;
     const last = ctx.chat[lastId];
@@ -1010,7 +1095,11 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
     const withLead = (block) => (lead ? `${lead}\n\n${block}` : block);
 
     // 前面带着正文的，总是新开一楼：正文没法塞进上一楼里
-    const live = (!lead && last && findPhoneBlocks(last.mes).find((b) => isUserOwner(b.owner, ctx.name1) && b.contact === contact && (!app || b.app === app))) || null;
+    const live = (!lead && last && findPhoneBlocks(last.mes).findLast((b) => {
+        if (b.screen || isFeedBlock(b) || !isUserOwner(b.owner, ctx.name1) || b.contact !== contact || (app && b.app !== app)) return false;
+        const roster = participants(b, parseLines(b.body), ctx.name1).members;
+        return threadKey({ ...b, members: roster }) === threadKey({ app: b.app, contact, members });
+    })) || null;
     const useApp = live?.app || app || settings.composeApp || '微信';
     // 和这个人现在的关系（拉黑 / 删除），群聊没有
     const relation = members.length || (live && participants(live, parseLines(live.body), ctx.name1).group) ? null : relationAt(ctx.chat, lastId, { contact, app: useApp, userName: ctx.name1 });
@@ -1068,14 +1157,20 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
         const mine = buildMyLines(text, parseLines(live.body));
         if (!mine.length) throw new Error('还没写要说的话');
         const before = blockImages(live).length;
-        commit(last, appendLines(last.mes, live.index, markUndelivered(mine, relation)));
-        await saveChanges(last);
-        rerender(lastId);
+        cancelDelayedReplies();
+        const swipe = last.swipe_id;
+        const textNow = appendLines(last.mes, live.index, markUndelivered(mine, relation));
+        commit(last, textNow);
+        refreshPanel(last, live.index);
+        if (!await saveChanges(last) || !current() || !stillLive(last, swipe) || stripImageUrls(last.mes) !== stripImageUrls(textNow)) return;
         // "我"写的 [图片：画面描述]、没见过的表情包：发出去就开始画
         drawMine(last, live.index, before);
+        scheduleStory(last, current);
     } else {
         const fresh = freshBlock();
-        const message = await postUserFloor(withLead(fresh.text));
+        if (mode === 'story') cancelDelayedReplies();
+        const { message, saved } = await postUserFloor(withLead(fresh.text));
+        if (!current() || !saved) return;
         for (const note of fresh.notes) notify('info', note);
         // 正文里可能自己就带着手机块，刚发的这段总是最后一个
         const block = findPhoneBlocks(message?.mes ?? '').at(-1);
@@ -1086,8 +1181,8 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
             if (reachable) requestReply(message, block.index);
             return;
         }
+        scheduleStory(message, current);
     }
-    if (mode === 'story') setTimeout(() => ctx.generate('normal'), 100);
 }
 
 /** /phone 命令：QR 按钮和手打都走这里。缺"发给谁"或"说什么"就弹窗问。 */
@@ -1141,6 +1236,9 @@ async function phoneCommand(args, value) {
                 reply: reply || settings.composeReply,
                 narration, fromBox,
                 manage: {
+                    hasHidden: () => hiddenContacts().length > 0,
+                    hidden: hiddenContacts,
+                    check: snapshot.check,
                     all: () => contactChoices({ all: true }),
                     merge: async (alias, target) => {
                         await mergeContact(alias, target);
@@ -1205,11 +1303,38 @@ function registerCommand() {
     }));
 }
 
+function onRecall(message, index, lineIndex, expected) {
+    const ctx = getContext();
+    const st = blockState(message, index);
+    const block = findPhoneBlocks(message.mes)[index];
+    if (!stillLive(message, message.swipe_id) || panelKey(block, message.swipe_id, ctx.name1) !== st.key) return;
+    if (st.pending || document.body.dataset.generating || [...st.images.values()].some(task => task.pending)) {
+        notify('info', '正在回复或生成图片，等完成后再撤回');
+        return;
+    }
+    const waiting = !!st.waiting && lineIndex >= st.waiting.start;
+    const text = recallMine(message.mes, index, lineIndex, ctx.name1, expected, waiting);
+    if (!text) return;
+    const lines = parseLines(block.body);
+    if (lines[lineIndex]?.image) {
+        const slot = lines.slice(0, lineIndex).filter(l => l.image).length;
+        st.images = new Map([...st.images].filter(([i]) => i !== slot).map(([i, v]) => [i > slot ? i - 1 : i, v]));
+    }
+    commit(message, text);
+    if (waiting && !parseLines(findPhoneBlocks(text)[index].body).slice(st.waiting.start).some(l => l.type === 'msg' && !l.recalled)) {
+        cancelWait(st);
+        st.error = '';
+    }
+    refreshPanel(message, index);
+    saveChanges(message);
+}
+
 function onStop(message, blockIndex) {
     blockState(message, blockIndex).pending?.abort();
 }
 
 function abortAll() {
+    storyEpoch++;
     for (const c of controllers) c.abort();
     controllers.clear();
     for (const st of [...waiters]) cancelWait(st);
@@ -1235,6 +1360,54 @@ function syncBookPrompt() {
     ctx.setExtensionPrompt(BOOK_PROMPT_KEY, text, ctx.extensionPromptTypes?.IN_PROMPT ?? 0, 0);
 }
 
+const activeUndo = new Map();
+const learnedUndo = new WeakMap();
+const pair = (alias, name) => JSON.stringify([alias, name]);
+function rejectedPairs() {
+    const raw = getContext().chatMetadata?.stphone_rejected;
+    return new Set(Array.isArray(raw) ? raw : []);
+}
+
+function offerUndo(scope, name, aliases, before, after) {
+    const undo = aliasUndo(name, aliases, before, after);
+    const { chat, chatId } = getContext();
+    const forget = () => {
+        for (const alias of aliases) if (activeUndo.get(alias) === undo) activeUndo.delete(alias);
+    };
+    for (const alias of aliases) activeUndo.set(alias, undo);
+    undo.show = message => {
+        if (!globalThis.toastr?.info || getContext().chat !== chat || getContext().chatId !== chatId) return forget();
+        globalThis.toastr.info(message + ' · 点此撤销', '互动手机', {
+            timeOut: 12000, closeButton: true, escapeHtml: true, onHidden: forget,
+            onclick: async () => {
+                forget();
+                const ctx = getContext();
+                const now = lookScope();
+                if (chat !== ctx.chat || chatId !== ctx.chatId || now.kind !== scope.kind || now.id !== scope.id) {
+                    return notify('warning', '已经切换聊天，未改动通讯录');
+                }
+                const restored = undo.restore(scopeContacts(scope), chat);
+                if (!restored) return notify('warning', '名字、分支或原消息已有改动，请在通讯录里核对');
+                const blocked = rejectedPairs();
+                for (const alias of aliases) blocked.add(pair(alias, name));
+                if (ctx.chatMetadata) {
+                    ctx.chatMetadata.stphone_rejected = [...blocked].slice(-100);
+                    (ctx.saveMetadataDebounced ?? ctx.saveMetadata)?.();
+                }
+                saveScopeContacts(scope, restored.contacts);
+                for (const [msg, text] of restored.updates) {
+                    commit(msg, text);
+                    saveChanges(msg);
+                }
+                contactsChanged();
+                if (getSettings().enabled) repaintContacts(restored.updates);
+                await flushLooks();
+            },
+        });
+    };
+    return undo;
+}
+
 /**
  * 剧情里这个人给自己起了 / 改了网名：记进这张卡（群聊是这个群）的通讯录，提示一句。
  * @returns {Promise<boolean>} 真的变了没有
@@ -1245,17 +1418,19 @@ async function setStoryNick(name, nick) {
     // 标签里写的可能是网名、备注：认回本名，别把网名当成一个新的人再给"TA"起网名
     const { book } = phoneBook();
     const real = realName(book, name);
-    if (nick === real) return false;
+    if (nick === real || rejectedPairs().has(pair(nick, real))) return false;
     const known = findContact(book, real);
     if (known && cleanName(known.nick) === nick) return false;
     const list = scopeContacts(scope);
+    const before = list.map(e => ({ ...e }));
     const entry = list.find((item) => splitNames(item.name).includes(real));
     if (entry) setNick(entry, nick);
     else list.push(setNick({ name: real, nick: known?.nick ?? '', remark: known?.remark ?? '', was: cleanWas(known?.was) }, nick));
+    const undo = offerUndo(scope, real, [nick], before, list);
     saveScopeContacts(scope, list);
     await flushLooks();
     contactsChanged();
-    notify('info', cleanName(known?.nick) ? `${real} 把网名改成了「${nick}」` : `${real} 给自己起了网名「${nick}」`);
+    undo.show(cleanName(known?.nick) ? `${real} 把网名改成了「${nick}」` : `${real} 给自己起了网名「${nick}」`);
     return true;
 }
 
@@ -1266,9 +1441,11 @@ async function absorbNicks(mesId) {
     const ctx = getContext();
     const message = ctx.chat[mesId];
     if (!message || message.is_user || message.is_system || !String(message.mes ?? '').includes('nick')) return;
+    const swipe = message.swipe_id;
     for (const block of findPhoneBlocks(message.mes)) {
         if (isFeedBlock(block)) continue;
         const named = storyNick(block, ctx.name1);
+        if (getContext().chat[mesId] !== message || message.swipe_id !== swipe) return;
         if (named) await setStoryNick(named.name, named.nick);
     }
 }
@@ -1308,6 +1485,10 @@ function canonFloor(message, book) {
     if (!message || typeof message.mes !== 'string' || !mayHaveBlocks(message.mes)) return false;
     const next = canonContacts(message.mes, (name) => realName(book, name));
     if (next === message.mes) return false;
+    if (activeUndo.size) {
+        const records = new Set(floorSummary(message, getContext().name1).cast.map(b => activeUndo.get(b.contact)));
+        for (const undo of records) undo?.record(message, next);
+    }
     commit(message, next);
     return true;
 }
@@ -1382,13 +1563,14 @@ function learnAliases({ only = null, fresh = false } = {}) {
     const { people, groups } = phoneCast();
     const known = [...cards.filter(Boolean), ...groups, ctx.name1].filter(Boolean);
     const learned = [];
+    const blocked = rejectedPairs();
     const currentBook = phoneBook().book;
     let list = null;
     for (const [alias, seen] of people) {
         if (only && !only.includes(alias)) continue;
         const book = list ?? currentBook;
         const found = aliasOwner(book, alias, { speakers: [...seen.speakers], known });
-        if (!found || found.name === ctx.name1) continue;
+        if (!found || found.name === ctx.name1 || blocked.has(pair(alias, found.name))) continue;
         // 只凭"样子像"认的：得是在 TA 聊过的 app 里（短信里的一串号码不算）
         const apps = people.get(found.name)?.apps;
         if (found.nick && !seen.speakers.has(found.name) && apps && ![...seen.apps].some((app) => apps.has(app))) continue;
@@ -1401,6 +1583,13 @@ function learnAliases({ only = null, fresh = false } = {}) {
         learned.push({ alias, name: found.name, nick: asNick });
     }
     if (!list) return [];
+    const original = scopeContacts(scope);
+    const records = [];
+    for (const name of new Set(learned.map(item => item.name))) {
+        const aliases = learned.filter(item => item.name === name).map(item => item.alias);
+        records.push(offerUndo(scope, name, aliases, original, list));
+    }
+    learnedUndo.set(learned, records);
     saveScopeContacts(scope, list);
     flushLooks();
     return learned;
@@ -1423,12 +1612,11 @@ function learnFloor(message) {
 
 /** 认出来了，跟 user 说一声。 */
 function tellLearned(learned) {
-    const byName = new Map();
-    for (const item of learned) {
-        if (item.nick) notify('info', `${item.name} 把网名改成了「${item.alias}」`);
-        else byName.set(item.name, [...(byName.get(item.name) ?? []), item.alias]);
+    for (const undo of learnedUndo.get(learned) ?? []) {
+        const labels = undo.aliases.join('」「');
+        const nick = learned.find(item => item.name === undo.name && item.nick);
+        undo.show(nick ? `${undo.name} 的新网名「${labels}」` : `「${labels}」认成了 ${undo.name}`);
     }
-    for (const [name, aliases] of byName) notify('info', `「${aliases.join('」「')}」认成了 ${name}（记成 TA 的别名，设置的通讯录里可以改）`);
 }
 
 /** 打开聊天时：先把通讯录里串起来的"假人"并回本人，再把旧楼标签里的网名换回本名。 */
@@ -1457,6 +1645,7 @@ function bindEvents() {
 
     eventSource.on(ev.CHAT_CHANGED, () => {
         abortAll();
+        activeUndo.clear();
         try {
             tidyContacts();
         } catch (err) {
@@ -1466,7 +1655,12 @@ function bindEvents() {
         syncBookPrompt();
     });
     // 换了人设（user 的名字变了）也算：每次主 AI 开写前对一遍
-    if (ev.GENERATION_STARTED) eventSource.on(ev.GENERATION_STARTED, syncBookPrompt);
+    if (ev.GENERATION_STARTED) eventSource.on(ev.GENERATION_STARTED, (type, options, dryRun) => {
+        syncBookPrompt();
+        if (dryRun || type === 'quiet' || type === 'impersonate') return;
+        storyEpoch++;
+        cancelDelayedReplies();
+    });
     onContactsChange(() => {
         syncBookPrompt();
         refreshContactsList();
@@ -1483,8 +1677,13 @@ function bindEvents() {
         // user 自己发出去的一楼里"我"写的图片、表情包：开始画
         drawSent(Number(mesId));
     });
-    eventSource.on(ev.MESSAGE_UPDATED, rerender);
+    eventSource.on(ev.MESSAGE_UPDATED, mesId => {
+        const message = getContext().chat[Number(mesId)];
+        if (message) reconcileFloor(message, cancelWait);
+        rerender(mesId);
+    });
     eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
+        storyEpoch++;
         const message = getContext().chat[Number(mesId)];
         if (message) resetFloorState(message, cancelWait);
         const learned = message && !message.is_user ? learnFloor(message) : [];
@@ -1495,7 +1694,11 @@ function bindEvents() {
             contactsChanged();
         }
     });
-    eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
+    eventSource.on(ev.MESSAGE_DELETED, () => {
+        storyEpoch++;
+        for (const st of [...waiters]) if (st.waiting.message !== getContext().chat.at(-1)) cancelWait(st);
+        syncLiveFloor();
+    });
     // 主 AI 新写完一楼（含重 roll、滑出新的 swipe、继续）：里面的图片自动生成。开场白不算
     eventSource.on(ev.MESSAGE_RECEIVED, (mesId, type) => {
         if (type === 'first_message') return;
@@ -1521,6 +1724,7 @@ function bindEvents() {
     });
     // 中途停止的流式消息不一定会再触发渲染事件，这里补一次
     eventSource.on(ev.GENERATION_STOPPED, () => {
+        storyEpoch++;
         const last = getContext().chat.length - 1;
         if (!document.querySelector(`#chat .mes[mesid="${last}"] .stphone`)) rerender(last);
     });
@@ -1540,6 +1744,7 @@ async function init() {
     setHandlers({
         onSend: (message, blockIndex, input) => onSend(message, blockIndex, input),
         onTyping,
+        onRecall,
         onReplyNow: replyNow,
         onRelation,
         onContact,
