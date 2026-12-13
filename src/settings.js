@@ -736,6 +736,7 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
     };
     // 画笺可能比手机晚加载。一次刷新共用一份快照，状态没变时保留编辑中的行。
     const catchUp = () => {
+        stickerCount();
         const info = getAtelierInfo();
         if (hadAtelier !== info.available) renderLooks(info);
         fillPresets(info);
@@ -892,12 +893,11 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
         renderContacts();
     });
 
-    const stickerCount = () => {
+    function stickerCount() {
         const count = root.querySelector('#stphone_sticker_count');
         const text = String(Object.keys(settings.stickerBook ?? {}).length);
         if (count.textContent !== text) count.textContent = text;
-    };
-    stickerCount();
+    }
     // 设置面板展开、鼠标移上去时数一下：聊天里新画的表情包随时在加
     root.querySelector('#stphone_clear_stickers').addEventListener('pointerenter', stickerCount);
     root.querySelector('#stphone_clear_stickers').addEventListener('click', async () => {
@@ -908,8 +908,8 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
             return;
         }
         const ctx = getContext();
-        const ok = await ctx.callGenericPopup(`清空表情包库里的 ${count} 个表情包吗？聊天里已经发出来的不受影响；以后再发同样的描述会重新画。`, ctx.POPUP_TYPE.CONFIRM);
-        if (!ok) return;
+        const ok = await ctx.callGenericPopup(`清空表情包库里的 ${count} 个表情包吗？已发的图片会保留。同一段聊天里，发过的表情包仍可从聊天记录里复用。`, ctx.POPUP_TYPE.CONFIRM);
+        if (ok !== ctx.POPUP_RESULT.AFFIRMATIVE) return;
         settings.stickerBook = {};
         saveSettings();
         stickerCount();

@@ -18,12 +18,12 @@ import { groupAt, groupDirectory, threadKey, threadRefs } from './src/threads.js
 import { panelKey, saveQueue } from './src/runtime.js';
 import { reconcileFloor, blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, finishPhotos, imageTarget, locateImage, writeImage } from './src/image-slots.js';
-import { autoPicks, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
+import { autoImageJobs, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.24.2';
+const VERSION = '0.24.3';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -128,8 +128,8 @@ function replyGuard(message, index, swipe, controller) {
 }
 
 /** 表情包库里（或者这段聊天里）有没有同样描述的表情包，有就返回那张图的地址。 */
-function knownSticker(desc, { deep = true } = {}) {
-    return findSticker(getSettings().stickerBook, desc) || (deep ? findStickerInChat(getContext().chat, desc) : '');
+function knownSticker(desc) {
+    return findSticker(getSettings().stickerBook, desc) || findStickerInChat(getContext().chat, desc);
 }
 
 /** 正在画的表情包：同一个描述同时要好几张（一楼里连发两个一样的）时只画一次，大家等同一张 */
@@ -138,15 +138,27 @@ function drawSticker(desc, signal) {
     const key = stickerKey(desc);
     let job = stickerJobs.get(key);
     if (!job) {
-        job = generateImage(desc, { sticker: true, signal })
+        // 多个面板在等同一张图。只有最后一个也取消了才停；迟到的旧图不能进库。
+        const controller = new AbortController();
+        job = { users: 0 };
+        job.promise = generateImage(desc, { sticker: true, signal: controller.signal })
             .then((res) => {
-                keepSticker(desc, res.url);
+                if (!controller.signal.aborted) keepSticker(desc, res.url);
                 return res;
             })
-            .finally(() => stickerJobs.delete(key));
+            .finally(() => {
+                if (stickerJobs.get(key) === job) stickerJobs.delete(key);
+            });
+        job.cancel = () => {
+            if (--job.users > 0 || stickerJobs.get(key) !== job) return;
+            stickerJobs.delete(key);
+            controller.abort();
+        };
         stickerJobs.set(key, job);
     }
-    return job;
+    job.users++;
+    signal.addEventListener('abort', job.cancel, { once: true });
+    return job.promise.finally(() => signal.removeEventListener('abort', job.cancel));
 }
 
 function keepSticker(desc, url) {
@@ -167,7 +179,7 @@ function fillStickers(text) {
 /** 同一轮里，同步命中的表情包随本楼一次存好。异步生图各自完成、校验分支、存档。 */
 function requestImages(message, jobs, withReply = false) {
     const batch = { panels: new Set(), changed: false };
-    for (const { index, desc, slot } of jobs) requestImage(message, index, desc, slot, batch);
+    for (const { index, desc, slot, cached } of jobs) requestImage(message, index, desc, slot, batch, cached);
     // 手机回复马上会 release 并保存整楼，不再重复刷一次。
     if (withReply) return;
     for (const index of batch.panels) refreshPanel(message, index);
@@ -211,7 +223,7 @@ async function describePhoto(url) {
     return desc;
 }
 
-async function requestImage(message, blockIndex, desc, slot, batch = null) {
+async function requestImage(message, blockIndex, desc, slot, batch = null, knownUrl) {
     const ref = imageTarget(message, blockIndex, desc, slot);
     if (!ref || !getSettings().enabled || !getSettings().imageEnabled) return;
     const st = blockState(message, blockIndex);
@@ -224,7 +236,7 @@ async function requestImage(message, blockIndex, desc, slot, batch = null) {
         const sticker = !!ref.image.sticker;
         // 表情包：同样的描述以前生成过就直接用那张，不再花钱。
         // 这张本来带着地址（图片文件没了才退回卡片）的，是 user 点了重新生成：不用那张坏的
-        const cached = sticker ? knownSticker(desc) : '';
+        const cached = sticker ? knownUrl ?? knownSticker(desc) : '';
         let url = cached && cached !== ref.image.url ? cached : '';
         if (!url) {
             if (batch) batch.panels.add(blockIndex);
@@ -292,30 +304,19 @@ function autoImages(mesId) {
     const ctx = getContext();
     const message = ctx.chat[mesId];
     if (!message || message.is_user || message.is_system || mesId !== ctx.chat.length - 1) return;
-    let tried = autoTried.get(message);
-    if (!tried) autoTried.set(message, (tried = new Set()));
-    const jobs = [];
+    const panels = findPhoneBlocks(message.mes).map(block => ({
+        index: block.index, images: blockImages(block), all: !!block.screen,
+    })).filter(panel => panel.images.length);
+    if (!panels.length) return;
+    let attempts = autoTried.get(message);
+    if (!attempts) autoTried.set(message, (attempts = new Map()));
+    const swipe = message.swipe_id ?? 0;
+    if (!attempts.has(swipe)) attempts.set(swipe, { tried: new Set(), spent: 0 });
     const max = Math.round(Number(settings.autoImageMax));
-    let left = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
-    for (const block of findPhoneBlocks(message.mes)) {
-        const all = blockImages(block);
-        const known = (desc) => !!knownSticker(desc, { deep: false });
-        const drawn = new Set();
-        for (const slot of autoPicks(all, known, { all: !!block.screen })) {
-            const image = all[slot];
-            // 库里有的、这一楼已经在画的同一个表情包：不花钱，不占名额
-            const free = !!image.sticker && (known(image.desc) || drawn.has(stickerKey(image.desc)));
-            if (image.sticker) drawn.add(stickerKey(image.desc));
-            if (!free && left <= 0) continue;
-            // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
-            const key = `${message.swipe_id ?? 0}:${block.index}:${slot}:${image.desc}`;
-            if (tried.has(key)) continue;
-            tried.add(key);
-            if (!free) left--;
-            jobs.push({ index: block.index, desc: image.desc, slot });
-        }
-    }
-    requestImages(message, jobs);
+    const limit = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
+    requestImages(message, autoImageJobs(panels, {
+        chat: ctx.chat, book: settings.stickerBook, pending: stickerJobs, limit, state: attempts.get(swipe),
+    }));
 }
 
 async function zoomImage(src, desc, caption = '') {
@@ -433,11 +434,13 @@ async function requestReply(message, blockIndex, earlierSave) {
         // 一次回复只自动出第一张照片、第一个没见过的表情包（库里有的表情包直接贴上）；
         // 模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
         if (getSettings().imageEnabled) {
-            const before = blockImages(target).length;
-            const fresh = reply.filter(l => l.image);
-            const photos = autoPicks(fresh.map(l => l.image), (d) => !!knownSticker(d, { deep: false }))
-                .map((i) => ({ index: target.index, desc: fresh[i].image.desc, slot: before + i }));
-            requestImages(message, photos, true);
+            const images = reply.filter(l => l.image).map(l => l.image);
+            if (images.length) {
+                const panel = { index: target.index, images, offset: blockImages(target).length };
+                requestImages(message, autoImageJobs([panel], {
+                    chat: ctx.chat, book: getSettings().stickerBook, pending: stickerJobs,
+                }), true);
+            }
         }
     } catch (err) {
         if (current() && st.pending === controller && err?.name !== 'AbortError') {

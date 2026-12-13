@@ -24,7 +24,8 @@ export function blockImages(block) {
     return images;
 }
 
-const twinOf = (image) => (other) => other.desc === image.desc && other.sender === image.sender;
+const twinOf = (image) => (other) => other.desc === image.desc && other.sender === image.sender
+    && !!other.sticker === !!image.sticker;
 const sameBlock = (ref) => (b) => !!b && b.app === ref.app && b.owner === ref.owner && b.contact === ref.contact && b.screen === ref.screen
     && JSON.stringify(b.members) === JSON.stringify(ref.members);
 

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findImages, findPhoneBlocks, formatImage, parseImage, parseLines, parseReply, stripImageUrls } from '../src/parser.js';
 import { blockImages, imageTarget, writeImage } from '../src/image-slots.js';
-import { autoPicks, findSticker, findStickerInChat, forgetSticker, recentStickers, rememberSticker, stickerKey } from '../src/stickers.js';
+import { autoImageJobs, autoPicks, findSticker, findStickerInChat, forgetSticker, recentStickers, rememberSticker, stickerKey } from '../src/stickers.js';
 import { composeImagePrompt } from '../src/compose.js';
 
 const chat = (body) => `<phone app="微信" owner="user" contact="斯长留">\n${body}\n</phone>`;
@@ -92,4 +92,56 @@ test('旧楼表情包按当前正文查找，改文、删除、换分支后不�
     assert.equal(get(), U(1));
     first.mes = chat('甲：[表情包：小猫]');
     assert.equal(get(), '');
+});
+
+const sticker = desc => ({ desc, sticker: true, url: '' });
+const photo = desc => ({ desc, url: '' });
+const slots = jobs => jobs.map(({ index, slot }) => [index, slot]);
+
+test('自动名额用完后，重复表情包不能绕过上限，已有图仍可贴', () => {
+    const images = [photo('窗台'), sticker('新猫'), sticker('新猫'), sticker('旧猫')];
+    const jobs = autoImageJobs([{ index: 0, images }], { limit: 1, book: { 旧猫: U(1) } });
+    assert.deepEqual(slots(jobs), [[0, 0], [0, 3]]);
+    assert.equal(jobs[1].cached, U(1));
+});
+
+test('同一楼的私聊和群聊共享新表情包，跨面板只扣一次名额', () => {
+    const panels = [
+        { index: 0, images: [sticker('开心  猫')] },
+        { index: 1, images: [sticker('开心 猫'), photo('晚霞')] },
+    ];
+    assert.deepEqual(slots(autoImageJobs(panels, { limit: 1 })), [[0, 0], [1, 0]]);
+    assert.deepEqual(slots(autoImageJobs(panels, { limit: 2 })), [[0, 0], [1, 0], [1, 1]]);
+    const pending = new Map([['开心 猫', {}]]);
+    assert.deepEqual(slots(autoImageJobs(panels, { limit: 1, pending })), [[0, 0], [1, 0], [1, 1]]);
+});
+
+test('重复收到同一楼的通知或续写时不重置名额，切换 swipe 另算', () => {
+    const panels = [
+        { index: 0, images: [photo('窗台')] },
+        { index: 1, images: [photo('下雨')] },
+    ];
+    const state = { tried: new Set(), spent: 0 };
+    const run = () => slots(autoImageJobs(panels, { limit: 1, state }));
+    assert.deepEqual(run(), [[0, 0]]);
+    assert.deepEqual(run(), []);
+    panels[0].images[0].url = U(2);
+    assert.deepEqual(run(), []);
+    assert.deepEqual(slots(autoImageJobs(panels, { limit: 1 })), [[1, 0]]);
+});
+
+test('回信按原图序号续贴，旧楼能复用的不挤掉新表情包，只回查一遍', () => {
+    let reads = 0;
+    const history = [
+        { get mes() { reads++; return chat('甲：' + formatImage('抱抱', U(1), true)); } },
+        { mes: chat('甲：' + formatImage('挥手', U(2), true) + '\n我：' + formatImage('挥手', U(3), true)) + formatImage('新图', U(4), true) },
+        { is_system: true, mes: chat('甲：' + formatImage('新图', U(5), true)) },
+    ];
+    const images = ['挥手', '抱抱', '新图', '另一张'].map(sticker);
+    const jobs = autoImageJobs([{ index: 2, offset: 3, images }], { chat: history });
+    assert.equal(reads, 1);
+    assert.deepEqual(slots(jobs), [[2, 3], [2, 4], [2, 5]]);
+    assert.deepEqual(jobs.map(j => j.cached), [U(3), U(1), '']);
+    autoImageJobs([{ index: 0, images: [photo('茶'), sticker('抱抱')] }], { chat: history, book: { 抱抱: U(1) } });
+    assert.equal(reads, 1, '只发照片或库里已有时不翻聊天记录');
 });

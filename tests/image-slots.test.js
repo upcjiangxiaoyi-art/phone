@@ -9,6 +9,17 @@ const chat = (body, contact = '斯长留') => `他看了眼手机。\n<phone app
 const feed = (body, app = '朋友圈') => `<phone app="${app}" owner="user">\n${body}\n</phone>`;
 const URL = '/user/images/a/phone_1.png';
 
+test('同一人发同描述的照片和表情包，编辑后不能把结果写到另一种图上', () => {
+    for (const [keep, drop] of [['图片', '表情包'], ['表情包', '图片']]) {
+        const remaining = '斯长留：[' + keep + '：小猫]';
+        const msg = floor(chat(remaining + '\n斯长留：[' + drop + '：小猫]'));
+        const ref = imageTarget(msg, 0, '小猫', 1);
+        msg.mes = chat(remaining);
+        assert.deepEqual(locateImage(msg, ref), { reason: 'gone' });
+        assert.equal(writeImage(msg, ref, URL), null);
+    }
+});
+
 test('聊天：图还在生的时候接着聊，生好了照样写到那条图片消息上', () => {
     const msg = floor(chat('[21:30] 斯长留：[图片：斯长留（男）的自拍]\n[21:30] 斯长留：帅吗'));
     const ref = imageTarget(msg, 0, '斯长留（男）的自拍', 0);

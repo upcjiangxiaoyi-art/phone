@@ -1,5 +1,5 @@
 // 表情包库：样子的描述 -> 生成好的图。同样的描述再发就直接用这张，不再生成（纯函数，库本身存在设置里）。
-import { findImages, isLocalImageUrl, mayHaveBlocks } from './parser.js';
+import { findImages, findPhoneBlocks, isLocalImageUrl, mayHaveBlocks } from './parser.js';
 
 export const STICKER_BOOK_MAX = 200;
 
@@ -22,9 +22,10 @@ function floorStickers(message) {
     if (!text) return noStickers;
     const cached = stickersByFloor.get(message);
     if (cached?.text === text) return cached.items;
-    const items = mayHaveBlocks(text) ? findImages(text)
+    const items = mayHaveBlocks(text) && /表情|sticker/i.test(text) ? findPhoneBlocks(text)
+        .flatMap(block => findImages(block.body))
         .filter(t => t.sticker && isLocalImageUrl(t.url))
-        .map(t => ({ key: stickerKey(t.desc), url: t.url })) : noStickers;
+        .map(t => ({ key: stickerKey(t.desc), url: t.url })).reverse() : noStickers;
     stickersByFloor.set(message, { text, items });
     return items;
 }
@@ -33,13 +34,23 @@ function floorStickers(message) {
  * 这段聊天里发过的同一个表情包（库被清过、或者是别的设备上生成的，聊天记录里还有）。
  * 从最近的楼往前找。
  */
+function fromHistory(chat, missing, found) {
+    if (!missing.size || !Array.isArray(chat)) return;
+    for (let i = chat.length - 1; i >= 0; i--) {
+        if (chat[i]?.is_system) continue;
+        for (const item of floorStickers(chat[i])) {
+            if (missing.delete(item.key)) found.set(item.key, item.url);
+            if (!missing.size) return;
+        }
+    }
+}
+
 export function findStickerInChat(chat, desc) {
     const key = stickerKey(desc);
-    if (!key || !Array.isArray(chat)) return '';
-    for (let i = chat.length - 1; i >= 0; i--) {
-        for (const item of floorStickers(chat[i])) if (item.key === key) return item.url;
-    }
-    return '';
+    if (!key) return '';
+    const found = new Map();
+    fromHistory(chat, new Set([key]), found);
+    return found.get(key) ?? '';
 }
 
 /**
@@ -101,4 +112,45 @@ export function autoPicks(images, known = () => false, { all = false } = {}) {
         }
     });
     return picks;
+}
+
+// 同一楼的所有面板共用名额。先一次查齐能复用的图，再决定哪些真的要画。
+// state 由主 AI 同一条 swipe 的各次通知共用；独立回信每轮各算一次。
+export function autoImageJobs(panels, { book, chat, pending, limit = Infinity, state = { tried: new Set(), spent: 0 } } = {}) {
+    const found = new Map();
+    const missing = new Set();
+    for (const { images } of panels) {
+        for (const image of images) {
+            if (!image.sticker || image.url) continue;
+            const key = stickerKey(image.desc);
+            const url = findSticker(book, key);
+            if (url) found.set(key, url);
+            else missing.add(key);
+        }
+    }
+    fromHistory(chat, missing, found);
+
+    const jobs = [];
+    const planned = new Set();
+    const known = desc => {
+        const key = stickerKey(desc);
+        return found.has(key) || planned.has(key) || pending?.has(key);
+    };
+    for (const { index, images, all, offset = 0 } of panels) {
+        for (const i of autoPicks(images, known, { all })) {
+            const { desc, sticker } = images[i];
+            const slot = offset + i;
+            const id = `${index}:${slot}:${sticker ? 's' : 'p'}:${desc}`;
+            if (state.tried.has(id)) continue;
+            if (!sticker || !known(desc)) {
+                if (state.spent >= limit) continue;
+                state.spent++;
+            }
+            // 只有真正安排过的那张才可共享。没拿到名额的重复项也得留在卡片上。
+            state.tried.add(id);
+            if (sticker) planned.add(stickerKey(desc));
+            jobs.push({ index, slot, desc, cached: sticker ? found.get(stickerKey(desc)) ?? '' : '' });
+        }
+    }
+    return jobs;
 }
