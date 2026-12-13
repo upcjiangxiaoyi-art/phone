@@ -13,7 +13,7 @@ import {
     cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
-import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { blockState, refreshPanel, renderAll, renderFloor, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, imageTarget, locateImage, writeImage } from './src/image-slots.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
@@ -1055,9 +1055,8 @@ function bindEvents() {
     onContactsChange(() => {
         syncBookPrompt();
         refreshContactsList();
-        if (!getSettings().enabled) return;
-        restoreAll();
-        renderAll();
+        // 只重画手机面板：整楼重排会把楼里别的扩展画的东西（状态栏之类）冲成代码
+        if (getSettings().enabled) repaintPanels();
     });
     eventSource.on(ev.MORE_MESSAGES_LOADED, () => renderAll());
     eventSource.on(ev.CHARACTER_MESSAGE_RENDERED, rerender);
@@ -1121,10 +1120,7 @@ async function init() {
         onChange: (key) => {
             if (key === 'skin' || key === 'panelHeight') applySkin();
             // 开关生图后，描述卡片上"点这里生成"的提示要跟着变
-            if ((key === 'imageEnabled' || key === 'voiceShowText') && getSettings().enabled) {
-                restoreAll();
-                renderAll();
-            }
+            if ((key === 'imageEnabled' || key === 'voiceShowText') && getSettings().enabled) repaintPanels();
             if (key === 'enabled' || key === 'contactsInject' || key === 'nickAuto') syncBookPrompt();
             if (key === 'enabled') {
                 if (getSettings().enabled) renderAll();

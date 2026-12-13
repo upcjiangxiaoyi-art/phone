@@ -1333,6 +1333,18 @@ export function renderAll() {
     }
 }
 
+/**
+ * 设置、通讯录变了以后，只把页面上已有的手机面板就地重画一遍。
+ * 不重排整楼正文：楼里别的东西（状态栏、别的扩展画上去的内容）原样留着，输入框里打了一半的字也在。
+ */
+export function repaintPanels() {
+    const ctx = getContext();
+    for (const root of document.querySelectorAll('#chat .mes[mesid] .stphone[data-block]')) {
+        const message = ctx.chat[Number(root.closest('.mes').getAttribute('mesid'))];
+        if (message) refreshPanel(message, Number(root.dataset.block));
+    }
+}
+
 /** 关掉插件时把画过的楼层还原成酒馆自己的渲染。 */
 export function restoreAll() {
     const ctx = getContext();
@@ -1380,6 +1392,12 @@ export function syncLiveFloor() {
         const mesId = Number(root.closest('.mes').getAttribute('mesid'));
         const frozen = root.classList.contains('stphone--frozen');
         if (mesId !== latest && !frozen) freezePanel(root);
-        else if (mesId === latest && frozen) renderFloor(mesId);
+        else if (mesId === latest && frozen) {
+            // 只换这一个面板，不重排整楼（楼里别的扩展画的东西留着）
+            const message = getContext().chat[mesId];
+            const block = message && findPhoneBlocks(message.mes)[Number(root.dataset.block)];
+            if (block) root.replaceWith(buildPanel(mesId, message, block));
+            else renderFloor(mesId);
+        }
     }
 }
