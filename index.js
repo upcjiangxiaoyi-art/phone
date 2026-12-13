@@ -23,7 +23,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.24.4';
+const VERSION = '0.24.5';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
