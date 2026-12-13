@@ -23,7 +23,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.24.3';
+const VERSION = '0.24.4';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -288,10 +288,15 @@ async function requestImage(message, blockIndex, desc, slot, batch = null, known
     }
 }
 
-// 主 AI 刚写完的一楼里自动出图的上限：聊天和朋友圈每个 <phone> 只出第一张照片、第一个没见过的表情包
-// （库里有的表情包直接贴上，不花钱、不占名额），屏幕（微博、小红书……）的配图都出；
-// 一楼最多出几张在设置里调（默认 3），其余的留成卡片，想看再点
+// 自动出图的上限：主 AI 刚写完的一楼、回短信的模型的一次回复，里面还没有图的照片和表情包按顺序出，
+// 到设置里「最多自动出几张」（默认 3）为止，其余的留成卡片，想看再点。
+// 能复用的表情包（库里有的、聊天里发过的）直接贴上，不花钱、不占名额。
 const AUTO_IMAGES_LIMIT = 12;
+
+function autoImageLimit() {
+    const max = Math.round(Number(getSettings().autoImageMax));
+    return Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
+}
 const autoTried = new WeakMap();
 
 /**
@@ -305,17 +310,15 @@ function autoImages(mesId) {
     const message = ctx.chat[mesId];
     if (!message || message.is_user || message.is_system || mesId !== ctx.chat.length - 1) return;
     const panels = findPhoneBlocks(message.mes).map(block => ({
-        index: block.index, images: blockImages(block), all: !!block.screen,
+        index: block.index, images: blockImages(block),
     })).filter(panel => panel.images.length);
     if (!panels.length) return;
     let attempts = autoTried.get(message);
     if (!attempts) autoTried.set(message, (attempts = new Map()));
     const swipe = message.swipe_id ?? 0;
     if (!attempts.has(swipe)) attempts.set(swipe, { tried: new Set(), spent: 0 });
-    const max = Math.round(Number(settings.autoImageMax));
-    const limit = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
     requestImages(message, autoImageJobs(panels, {
-        chat: ctx.chat, book: settings.stickerBook, pending: stickerJobs, limit, state: attempts.get(swipe),
+        chat: ctx.chat, book: settings.stickerBook, pending: stickerJobs, limit: autoImageLimit(), state: attempts.get(swipe),
     }));
 }
 
@@ -431,14 +434,14 @@ async function requestReply(message, blockIndex, earlierSave) {
         text = finishPhotos(text, target.index, slots, seen);
         commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
         written = true;
-        // 一次回复只自动出第一张照片、第一个没见过的表情包（库里有的表情包直接贴上）；
-        // 模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
+        // 这次回复里的照片、表情包按顺序自动出，到设置的上限为止（库里有的表情包直接贴上，不占名额）；
+        // 再多的留成描述卡片，想看再点
         if (getSettings().imageEnabled) {
             const images = reply.filter(l => l.image).map(l => l.image);
             if (images.length) {
                 const panel = { index: target.index, images, offset: blockImages(target).length };
                 requestImages(message, autoImageJobs([panel], {
-                    chat: ctx.chat, book: getSettings().stickerBook, pending: stickerJobs,
+                    chat: ctx.chat, book: getSettings().stickerBook, pending: stickerJobs, limit: autoImageLimit(),
                 }), true);
             }
         }

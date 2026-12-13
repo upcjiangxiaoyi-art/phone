@@ -84,36 +84,9 @@ export function recentStickers(book, count = 12) {
         .map(([desc, url]) => ({ desc, url }));
 }
 
-/**
- * 一段对话里哪些图自动出：照片只出第一张（按张花钱）；表情包库里有的全都直接贴上（不花钱），
- * 库里没有的只出第一个。屏幕（微博、小红书……）的配图都出。
- * @param {{desc: string, url: string, sticker?: boolean}[]} images 候选的图，按顺序
- * @param {(desc: string) => boolean} known 这个表情包库里有没有
- * @returns {number[]} 要出的那几张在 images 里的序号
- */
-export function autoPicks(images, known = () => false, { all = false } = {}) {
-    const picks = [];
-    let photo = false;
-    let fresh = '';
-    images.forEach((image, at) => {
-        // 已经带着地址的不自动碰（不管是生成好的，还是模型自己编的外链）
-        if (image.url) return;
-        if (all) picks.push(at);
-        else if (image.sticker) {
-            // 和这次要画的那个是同一个表情包的，跟着一起贴（只画一次）
-            if (known(image.desc) || (fresh && stickerKey(image.desc) === fresh)) picks.push(at);
-            else if (!fresh) {
-                fresh = stickerKey(image.desc);
-                picks.push(at);
-            }
-        } else if (!photo) {
-            photo = true;
-            picks.push(at);
-        }
-    });
-    return picks;
-}
-
+// 哪些图自动出：还没有地址的都按顺序出，到 limit 张为止，多出来的留成卡片。
+// 能复用的表情包（库里有、聊天里发过、这一批正在画的同一个）直接贴上，不花钱、不占名额。
+// 已经带着地址的不碰（不管是生成好的，还是模型自己编的外链）。
 // 同一楼的所有面板共用名额。先一次查齐能复用的图，再决定哪些真的要画。
 // state 由主 AI 同一条 swipe 的各次通知共用；独立回信每轮各算一次。
 export function autoImageJobs(panels, { book, chat, pending, limit = Infinity, state = { tried: new Set(), spent: 0 } } = {}) {
@@ -136,9 +109,9 @@ export function autoImageJobs(panels, { book, chat, pending, limit = Infinity, s
         const key = stickerKey(desc);
         return found.has(key) || planned.has(key) || pending?.has(key);
     };
-    for (const { index, images, all, offset = 0 } of panels) {
-        for (const i of autoPicks(images, known, { all })) {
-            const { desc, sticker } = images[i];
+    for (const { index, images, offset = 0 } of panels) {
+        for (const [i, { desc, sticker, url }] of images.entries()) {
+            if (url) continue;
             const slot = offset + i;
             const id = `${index}:${slot}:${sticker ? 's' : 'p'}:${desc}`;
             if (state.tried.has(id)) continue;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findImages, findPhoneBlocks, formatImage, parseImage, parseLines, parseReply, stripImageUrls } from '../src/parser.js';
 import { blockImages, imageTarget, writeImage } from '../src/image-slots.js';
-import { autoImageJobs, autoPicks, findSticker, findStickerInChat, forgetSticker, recentStickers, rememberSticker, stickerKey } from '../src/stickers.js';
+import { autoImageJobs, findSticker, findStickerInChat, forgetSticker, recentStickers, rememberSticker, stickerKey } from '../src/stickers.js';
 import { composeImagePrompt } from '../src/compose.js';
 
 const chat = (body) => `<phone app="微信" owner="user" contact="斯长留">\n${body}\n</phone>`;
@@ -62,13 +62,17 @@ test('库里没有时，这段聊天里发过的同一个表情包也能复用�
     assert.equal(findStickerInChat(floors, ''), '');
 });
 
-test('自动出图：照片只出第一张；库里有的表情包都贴上，没见过的只画第一个，同一个连发的跟着贴', () => {
+test('自动出图：没有图的按顺序都出，到上限为止；库里有的表情包、同一个连发的不占名额；带着地址的不碰', () => {
     const img = (desc, sticker = false, url = '') => ({ desc, url, ...(sticker ? { sticker: true } : {}) });
-    const known = (desc) => desc === '库里有';
-    assert.deepEqual(autoPicks([img('照片1'), img('照片2')], known), [0]);
-    assert.deepEqual(autoPicks([img('新的', true), img('照片1'), img('新的', true), img('另一个新的', true), img('库里有', true), img('照片2')], known), [0, 1, 2, 4]);
-    assert.deepEqual(autoPicks([img('有图了', true, U(1)), img('编的外链', false, 'https://example.com/a.png'), img('照片')], known), [2]);
-    assert.deepEqual(autoPicks([img('a'), img('b', true), img('c')], known, { all: true }), [0, 1, 2], '屏幕的配图都出');
+    const picks = (images, limit) => autoImageJobs([{ index: 0, images }], { limit, book: { 库里有: U(1) } }).map(j => j.slot);
+    assert.deepEqual(picks([img('照片1'), img('照片2')], 9), [0, 1], '调到 9：两张照片都出');
+    assert.deepEqual(picks([img('照片1'), img('照片2')], 1), [0]);
+    const mixed = [img('新的', true), img('照片1'), img('新的', true), img('另一个新的', true), img('库里有', true), img('照片2')];
+    assert.deepEqual(picks(mixed, 9), [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(picks(mixed, 3), [0, 1, 2, 3, 4], '三个名额：新的、照片1、另一个新的；重复的和库里有的白送');
+    assert.deepEqual(picks(mixed, 1), [0, 2, 4]);
+    assert.deepEqual(picks([img('有图了', true, U(1)), img('编的外链', false, 'https://example.com/a.png'), img('照片')], 9), [2]);
+    assert.deepEqual(picks([img('a'), img('b', true), img('c')]), [0, 1, 2], '不给上限就都出');
 });
 
 test('表情包的提示词用表情包的画风；描述里点了名字的才带长相', () => {
@@ -140,8 +144,8 @@ test('回信按原图序号续贴，旧楼能复用的不挤掉新表情包，�
     const images = ['挥手', '抱抱', '新图', '另一张'].map(sticker);
     const jobs = autoImageJobs([{ index: 2, offset: 3, images }], { chat: history });
     assert.equal(reads, 1);
-    assert.deepEqual(slots(jobs), [[2, 3], [2, 4], [2, 5]]);
-    assert.deepEqual(jobs.map(j => j.cached), [U(3), U(1), '']);
+    assert.deepEqual(slots(jobs), [[2, 3], [2, 4], [2, 5], [2, 6]]);
+    assert.deepEqual(jobs.map(j => j.cached), [U(3), U(1), '', '']);
     autoImageJobs([{ index: 0, images: [photo('茶'), sticker('抱抱')] }], { chat: history, book: { 抱抱: U(1) } });
     assert.equal(reads, 1, '只发照片或库里已有时不翻聊天记录');
 });
