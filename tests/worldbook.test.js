@@ -75,12 +75,13 @@ test('自带快捷回复：按钮走 /phone 和 /moment 命令，格式是酒馆
     assert.equal(data.name, '互动手机');
     assert.deepEqual(data.qrList.map((q) => [q.label, q.message]), [
         ['发消息', '/phone'], ['发给TA', '/phone to="{{char}}"'],
+        ['图片', '/phone type=图片'], ['表情包', '/phone type=表情包'],
         ['语音', '/phone type=语音'], ['定位', '/phone type=定位'], ['红包', '/phone type=红包'],
         ['转账', '/phone type=转账'], ['歌曲', '/phone type=音乐'], ['链接', '/phone type=链接'],
         ['朋友圈', '/moment'],
     ]);
-    assert.deepEqual(data.qrList.map((q) => q.id), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    assert.equal(data.idIndex, 9);
+    assert.deepEqual(data.qrList.map((q) => q.id), [1, 2, 10, 11, 3, 4, 5, 6, 7, 8, 9]);
+    assert.equal(data.idIndex, 11);
     // 按钮上写的种类，/phone 都得认
     for (const q of data.qrList) {
         const type = q.message.match(/type=(\S+)/)?.[1];

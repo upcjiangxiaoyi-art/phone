@@ -1129,6 +1129,49 @@ img.stphone-zoom {
     border-radius: 6px;
 }
 
+/* 发消息的弹窗：最近用过的表情包 */
+.stphone-compose-stickers {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(3.6em, 1fr));
+    gap: 6px;
+    max-height: 8.4em;
+    overflow-y: auto;
+}
+
+.stphone-compose-sticker {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    margin: 0;
+    padding: 2px;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.15);
+    cursor: pointer;
+}
+
+.stphone-compose-sticker img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 6px;
+    object-fit: cover;
+}
+
+.stphone-compose-sticker--on {
+    border-color: var(--SmartThemeQuoteColor, #07c160);
+}
+
+.stphone-compose-note {
+    font-size: 0.85em;
+    opacity: 0.7;
+    text-align: left;
+}
+
+.stphone-compose-note[hidden] {
+    display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .stphone-typing i,
     .stphone-photo--pending .stphone-photo-status {

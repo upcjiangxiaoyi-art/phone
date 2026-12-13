@@ -1,6 +1,7 @@
 // user 主动发消息用到的界面：发消息的小弹窗，和一键装快捷回复。
 
-import { composeCard } from './parser.js';
+import { composeCard, formatImage } from './parser.js';
+import { recentStickers } from './stickers.js';
 import { getContext, getSettings, saveSettings } from './settings.js';
 
 export const QR_SET_NAME = '互动手机';
@@ -57,6 +58,8 @@ export function replyMode(value) {
 /** 能主动发的东西。文字和语音写在一个大框里，其余的填两个格子。 */
 export const SEND_KINDS = [
     { kind: 'text', label: '文字', icon: '💬', hint: '想说的话。一行一条消息' },
+    { kind: 'image', label: '图片', icon: '📷', hint: '可不写。想说的话，一行一条消息' },
+    { kind: 'sticker', label: '表情包', icon: '😀' },
     { kind: 'voice', label: '语音', icon: '🎤', hint: '语音里说的话（对方听到的内容）' },
     { kind: 'location', label: '定位', icon: '📍', first: '地点', second: '详细地址（可不写）' },
     { kind: 'redpacket', label: '红包', icon: '🧧', first: '金额', second: '祝福语（可不写）', money: true },
@@ -116,14 +119,15 @@ function group(label, node) {
  * 弹出"发消息"的小窗。
  * @param {object} init
  * @param {{contact: string, app: string, members: string[]}[]} init.contacts 可以直接点的联系人
- * @param {string} [init.kind] 一开始选中发什么：text / voice / location / redpacket / transfer / music / link
- * @param {string} [init.text] 文字或语音的内容
+ * @param {string} [init.kind] 一开始选中发什么：text / image / sticker / voice / location / redpacket / transfer / music / link
+ * @param {string} [init.text] 文字或语音的内容；发图片时是让 AI 画的画面描述，发表情包时是表情包的样子
  * @param {string} [init.first] 卡片第一格（地点、金额、歌名、标题）
  * @param {string} [init.second] 卡片第二格
  * @param {string} [init.narration] 手机前面的正文（旁白、对白），和手机消息发在同一楼
  * @param {boolean} [init.fromBox] 内容是从酒馆输入框里拿来的：给一个把正文和要发的话对调的按钮
- * @returns {Promise<{to: string, app: string, members: string[], text: string, reply: string, narration: string} | null>}
- *   text 是可以直接写进正文的内容（卡片已经拼成方括号）；取消了是 null
+ * @returns {Promise<{to: string, app: string, members: string[], text: string, file: File|null, photoNote: string, reply: string, narration: string} | null>}
+ *   text 是可以直接写进正文的内容（卡片、让 AI 画的图片、表情包已经拼成方括号）；
+ *   file 是从手机里选的图片（还没上传），photoNote 是 user 写的"图片里是什么"；取消了是 null
  */
 export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone', narration = '', fromBox = false } = {}) {
     const ctx = getContext();
@@ -156,17 +160,102 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     const firstField = field('', firstInput);
     const secondField = field('', secondInput);
 
+    // 图片：选手机里的一张，或者写画面让生图接口画
+    const vision = !!getSettings().visionEnabled;
+    const canDraw = !!getSettings().imageEnabled;
+    const picker = el('input');
+    picker.type = 'file';
+    picker.accept = 'image/*';
+    picker.hidden = true;
+    const pickPhoto = el('button', 'menu_button stphone-compose-pick', '选一张图片');
+    pickPhoto.type = 'button';
+    const dropPhoto = el('button', 'menu_button stphone-compose-pick', '不要这张了');
+    dropPhoto.type = 'button';
+    dropPhoto.hidden = true;
+    const thumb = el('img', 'stphone-compose-thumb');
+    thumb.alt = '';
+    thumb.hidden = true;
+    const photoRow = el('div', 'stphone-compose-photo');
+    photoRow.append(thumb, pickPhoto, dropPhoto, picker);
+    const photoField = group('手机里的图片', photoRow);
+    const noteInput = el('input', 'text_pole');
+    noteInput.type = 'text';
+    noteInput.placeholder = vision ? '可不写：不写就让模型自己看图' : '没开识图：对方看不到图，只知道你写的这句话';
+    const noteField = field('图片里是什么', noteInput);
+    const drawInput = el('input', 'text_pole');
+    drawInput.type = 'text';
+    drawInput.placeholder = '写下画面，比如：窗台上晒太阳的橘猫';
+    const drawField = field('或者写画面，让 AI 画一张', drawInput);
+    let file = null;
+    let preview = '';
+
+    // 表情包：点一个最近用过的，或者写一个新的
+    const recent = recentStickers(getSettings().stickerBook, 12);
+    const stickerGrid = el('div', 'stphone-compose-stickers');
+    const stickerPick = group('最近用过的', stickerGrid);
+    const stickerInput = el('input', 'text_pole');
+    stickerInput.type = 'text';
+    stickerInput.placeholder = '比如：流泪猫猫头，配字“我不活了”';
+    const stickerField = field(recent.length ? '或者写一个新的' : '表情包的样子', stickerInput);
+    const stickerHint = el('div', 'stphone-compose-note', canDraw
+        ? '画好的会记在表情包库里：同样的描述以后直接用，不再画。'
+        : '没勾「对方可以发图片」，新写的表情包画不出来，只会显示成一张文字卡片。');
+    let chosen = null;
+    const choose = (item) => {
+        chosen = item;
+        for (const node of stickerGrid.children) node.classList.toggle('stphone-compose-sticker--on', node.dataset.sticker === item?.desc);
+    };
+    for (const item of recent) {
+        const node = el('button', 'stphone-compose-sticker');
+        node.type = 'button';
+        node.dataset.sticker = item.desc;
+        node.title = item.desc;
+        const img = el('img');
+        img.src = item.url;
+        img.alt = item.desc;
+        img.loading = 'lazy';
+        img.onerror = () => node.remove();
+        node.append(img);
+        node.addEventListener('click', () => {
+            choose(chosen?.desc === item.desc ? null : item);
+            if (chosen) stickerInput.value = '';
+        });
+        stickerGrid.append(node);
+    }
+    stickerInput.addEventListener('input', () => {
+        if (stickerInput.value.trim()) choose(null);
+    });
+    // 一开始就点了「图片」「表情包」的：带来的那句话是画面描述 / 表情包的样子
+    if (kind === 'sticker') {
+        stickerInput.value = text;
+        textInput.value = '';
+    } else if (kind === 'image' && canDraw) {
+        drawInput.value = text;
+        textInput.value = '';
+    }
+
     // 发什么：一排可以点的种类，下面的格子跟着换
     let current = SEND_KINDS.find((k) => k.kind === kind) ?? SEND_KINDS[0];
     const kinds = el('div', 'stphone-compose-kinds');
-    const body = () => (current.first ? firstInput : textInput);
+    const body = () => (current.first ? firstInput
+        : current.kind === 'sticker' ? stickerInput
+            : current.kind === 'image' && canDraw && !file ? drawInput : textInput);
     const showKind = () => {
+        const image = current.kind === 'image';
+        const sticker = current.kind === 'sticker';
         for (const chip of kinds.children) chip.classList.toggle('stphone-compose-kind--on', chip.dataset.kind === current.kind);
-        textField.hidden = !!current.first;
-        if (story.swap) story.swap.hidden = !!current.first;
+        textField.hidden = !!current.first || sticker;
+        if (story.swap) story.swap.hidden = !!current.first || sticker;
         firstField.hidden = !current.first;
         secondField.hidden = !current.second;
-        textField.firstChild.textContent = current.kind === 'voice' ? '语音里说什么' : '说什么';
+        photoField.hidden = !image;
+        noteField.hidden = !image || !file;
+        // 选了手机里的图就不用再画了
+        drawField.hidden = !image || !canDraw || !!file;
+        stickerPick.hidden = !sticker || !stickerGrid.children.length;
+        stickerField.hidden = !sticker;
+        stickerHint.hidden = !sticker;
+        textField.firstChild.textContent = current.kind === 'voice' ? '语音里说什么' : image ? '顺便说一句' : '说什么';
         textInput.placeholder = current.hint ?? '';
         firstField.firstChild.textContent = current.first ?? '';
         secondField.firstChild.textContent = (current.second ?? '').replace('（可不写）', '');
@@ -185,6 +274,26 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         kinds.append(chip);
     }
     showKind();
+    const showPhoto = () => {
+        if (preview) URL.revokeObjectURL(preview);
+        preview = file ? URL.createObjectURL(file) : '';
+        thumb.hidden = !file;
+        if (file) thumb.src = preview;
+        else thumb.removeAttribute('src');
+        pickPhoto.textContent = file ? '换一张' : '选一张图片';
+        dropPhoto.hidden = !file;
+        showKind();
+    };
+    pickPhoto.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => {
+        file = picker.files?.[0] ?? null;
+        showPhoto();
+    });
+    dropPhoto.addEventListener('click', () => {
+        file = null;
+        picker.value = '';
+        showPhoto();
+    });
     const replySelect = el('select', 'text_pole');
     for (const [value, label] of REPLY_MODES) {
         const option = el('option', '', label);
@@ -227,6 +336,12 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         field('发给谁', toInput),
         chips,
         group('发什么', kinds),
+        photoField,
+        noteField,
+        drawField,
+        stickerPick,
+        stickerField,
+        stickerHint,
         textField,
         firstField,
         secondField,
@@ -239,23 +354,45 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     // 改了内容，上一次的提示就不作数了
     root.addEventListener('input', () => { error.textContent = ''; });
 
-    // 把填的东西变成能写进正文的一段；填得不对就说哪里不对
+    // 把填的东西变成能写进正文的一段；填得不对就说哪里不对（problem），没问题时 problem 是空的
+    const oneLine = (value) => String(value ?? '').replace(/[[\]【】\r\n]+/g, ' ').trim();
     const content = () => {
-        if (current.kind === 'text') return { text: textInput.value.trim(), problem: '还没写要说的话' };
-        if (current.kind === 'voice') return { text: composeCard('voice', textInput.value.replace(/\s*\n\s*/g, ' ')), problem: '还没写语音里说的话' };
+        const need = (text, problem) => (text ? { text } : { text: '', problem });
+        if (current.kind === 'text') return need(textInput.value.trim(), '还没写要说的话');
+        if (current.kind === 'voice') return need(composeCard('voice', textInput.value.replace(/\s*\n\s*/g, ' ')), '还没写语音里说的话');
+        if (current.kind === 'image') {
+            const say = textInput.value.trim();
+            if (file) {
+                const photoNote = oneLine(noteInput.value);
+                return { text: say, file, photoNote, problem: vision || photoNote ? '' : '没开识图：写一句图片里是什么' };
+            }
+            const scene = canDraw ? oneLine(drawInput.value) : '';
+            return need(scene ? [formatImage(scene), say].filter(Boolean).join('\n') : '', canDraw ? '先选一张图片，或者写一句画面描述' : '先选一张图片');
+        }
+        if (current.kind === 'sticker') {
+            if (chosen) return { text: formatImage(chosen.desc, chosen.url, true) };
+            const look = oneLine(stickerInput.value);
+            return need(look ? formatImage(look, '', true) : '', stickerGrid.children.length ? '点上面的一个，或者写一句表情包的样子' : '写一句表情包的样子');
+        }
+        return need(
+            composeCard(current.kind, firstInput.value, current.second ? secondInput.value : ''),
+            current.money ? '金额要填一个大于 0 的数字' : `${current.first}不能空着`,
+        );
+    };
+    const read = () => {
+        const made = content();
         return {
-            text: composeCard(current.kind, firstInput.value, current.second ? secondInput.value : ''),
-            problem: current.money ? '金额要填一个大于 0 的数字' : `${current.first}不能空着`,
+            to: toInput.value.trim(),
+            app: appInput.value.trim(),
+            members: membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
+            text: made.text,
+            file: made.file ?? null,
+            photoNote: made.photoNote ?? '',
+            problem: made.problem ?? '',
+            reply: replySelect.value,
+            narration: story.input.value.trim(),
         };
     };
-    const read = () => ({
-        to: toInput.value.trim(),
-        app: appInput.value.trim(),
-        members: membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
-        text: content().text,
-        reply: replySelect.value,
-        narration: story.input.value.trim(),
-    });
     const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
         okButton: '发送',
         cancelButton: '取消',
@@ -263,13 +400,14 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         onClosing: (popup) => {
             if (popup.result !== ctx.POPUP_RESULT.AFFIRMATIVE) return true;
             const v = read();
-            error.textContent = !v.to ? '还没写发给谁' : !v.text ? content().problem : '';
-            if (error.textContent) (v.to ? body() : toInput).focus();
+            error.textContent = !v.to ? '还没写发给谁' : v.problem;
+            if (error.textContent) (!v.to ? toInput : v.file ? noteInput : body()).focus();
             return !error.textContent;
         },
     });
+    if (preview) URL.revokeObjectURL(preview);
     if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
-    const result = read();
+    const { problem: _ok, ...result } = read();
     // 记住这次的选择，下次不用再选
     const settings = getSettings();
     settings.composeReply = result.reply;

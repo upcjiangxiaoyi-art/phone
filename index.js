@@ -10,7 +10,7 @@ import { bookPrompt, cleanName, cleanWas, findContact, mendBook, realName, sende
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
+    canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -98,6 +98,49 @@ function keepSticker(desc, url) {
     const settings = getSettings();
     settings.stickerBook = rememberSticker(settings.stickerBook, desc, url);
     getContext().saveSettingsDebounced();
+}
+
+/** "我"要发的几行里的表情包：库里（或这段聊天里）有的直接带上图，不用再画。 */
+function fillStickers(text) {
+    return String(text ?? '').split(/\r?\n/).map((line) => {
+        const image = parseImage(line);
+        const url = image?.sticker && !image.url ? knownSticker(image.desc) : '';
+        return url ? formatImage(image.desc, url, true) : line;
+    }).join('\n');
+}
+
+/** 这个对话里"我"发的、还没有图的 [图片：…] [表情包：…]：开始画。from 是从第几张图算起（前面的是以前发的）。 */
+function drawMine(message, blockIndex, from = 0) {
+    if (!getSettings().enabled || !getSettings().imageEnabled) return;
+    const ctx = getContext();
+    const block = findPhoneBlocks(message?.mes ?? '')[blockIndex];
+    if (!block || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1)) return;
+    blockImages(block).forEach((image, slot) => {
+        if (slot < from || image.url || (image.sender !== ME && image.sender !== ctx.name1)) return;
+        requestImage(message, blockIndex, image.desc, slot);
+    });
+}
+
+/** user 刚发出去的一楼（放进输入框、自己接着写了正文再发的那种）：里面"我"写的图片、表情包开始画。 */
+function drawSent(mesId) {
+    const ctx = getContext();
+    const message = ctx.chat[mesId];
+    if (!message?.is_user || mesId !== ctx.chat.length - 1 || !mayHaveBlocks(message.mes)) return;
+    for (const block of findPhoneBlocks(message.mes)) drawMine(message, block.index);
+}
+
+/**
+ * 让回短信的模型看一眼 user 选的图，写一两句图里是什么。
+ * 交给主 AI 接着写、或者放进输入框的图片用：主 AI 读到的是这句说明。
+ */
+async function describePhoto(url) {
+    const raw = await generate([
+        { role: 'system', content: '你在给一张图片写说明。用一两句话客观写出图里看得到的内容（人物、物品、场景、图上的文字），不评价、不猜测。只输出这段说明，不加引号、前缀和方括号。' },
+        { role: 'user', content: [{ type: 'text', text: '请描述这张图片。' }, { type: 'image_url', image_url: { url: await photoDataUrl(url) } }] },
+    ], { maxTokens: 400 });
+    const desc = stripWrappers(raw).replace(/^\s*[[【]\s*(?:识图|看图|图片描述|图片)\s*[:：]\s*/, '').replace(/[[\]【】\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!desc) throw new Error('模型没说出图里是什么。在「图片里是什么」里自己写一句再发');
+    return desc;
 }
 
 async function requestImage(message, blockIndex, desc, slot) {
@@ -834,7 +877,7 @@ function contactChoices() {
  * @param {object} o
  * @param {string} o.reply phone：回短信的模型直接在面板里回；story：交给主 AI 接着写；none：不发出去，放进输入框让 user 接着写正文
  */
-async function startThread({ to, app, members = [], text, reply, time, narration = '', draft }) {
+async function startThread({ to, app, members = [], text, file = null, photoNote = '', reply, time, narration = '', draft }) {
     const ctx = getContext();
     const settings = getSettings();
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
@@ -845,6 +888,30 @@ async function startThread({ to, app, members = [], text, reply, time, narration
     // 填的是网名、备注：标签里还是写本名（群名不动）
     const contact = members.length ? typed : realName(phoneBook().book, typed);
     const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
+    // 从手机里选的图片：先存进酒馆，图片那一行排在要说的话前面
+    if (file) {
+        const note = sanitizeText(photoNote).replace(/[[\]【】]/g, ' ').trim();
+        if (!settings.visionEnabled && !note) throw new Error('没开识图时要写一句图片里是什么，对方只能靠这句话知道');
+        const origin = captureDraft(null);
+        const url = await saveUserPhoto(file);
+        origin.check();
+        // 写了说明就用说明。没写：对方直接在手机里回的，回短信的模型看图时顺手补上；
+        // 交给主 AI、放进输入框的，先让模型看图写好，主 AI 读到的是这句说明
+        let desc = note;
+        if (!desc && mode === 'phone') desc = UNSEEN;
+        if (!desc) {
+            notify('info', '正在看图…');
+            try {
+                desc = await describePhoto(url);
+            } catch (err) {
+                throw new Error(`看图失败：${err?.message ?? err}`);
+            }
+            origin.check();
+        }
+        text = [formatImage(desc, url), String(text ?? '').trim()].filter(Boolean).join('\n');
+    }
+    // 库里有的表情包直接带上图
+    if (settings.imageEnabled) text = fillStickers(text);
     const lastId = ctx.chat.length - 1;
     const last = ctx.chat[lastId];
     // 手机前面的正文（旁白、对白）：和手机消息发在同一楼，正文在前
@@ -909,9 +976,12 @@ async function startThread({ to, app, members = [], text, reply, time, narration
         }
         const mine = buildMyLines(text, parseLines(live.body));
         if (!mine.length) throw new Error('还没写要说的话');
+        const before = blockImages(live).length;
         commit(last, appendLines(last.mes, live.index, markUndelivered(mine, relation)));
         await saveChanges(last);
         rerender(lastId);
+        // "我"写的 [图片：画面描述]、没见过的表情包：发出去就开始画
+        drawMine(last, live.index, before);
     } else {
         const fresh = freshBlock();
         const message = await postUserFloor(withLead(fresh.text));
@@ -919,6 +989,7 @@ async function startThread({ to, app, members = [], text, reply, time, narration
         // 正文里可能自己就带着手机块，刚发的这段总是最后一个
         const block = findPhoneBlocks(message?.mes ?? '').at(-1);
         if (!block || block.contact !== contact || ctx.chat.at(-1) !== message) throw new Error('消息发出去了，但没能变成手机对话（可能被别的正则或扩展改过）');
+        drawMine(message, block.index);
         if (mode === 'phone') {
             // 发不到对方手机上的（被拉黑、被删除），对方不会回
             if (reachable) requestReply(message, block.index);
@@ -951,12 +1022,20 @@ async function phoneCommand(args, value) {
         let app = arg(args?.app);
         let members = splitMembers(arg(args?.members));
         let reply = replyMode(arg(args?.reply));
+        let file = null;
+        let photoNote = '';
         if (arg(args?.reply) && !reply) throw new Error('reply 只能写 phone、story 或 none');
         const kind = arg(args?.type) ? messageKind(arg(args.type)) : 'text';
-        if (!kind) throw new Error('type 只能写 文字、语音、定位、红包、转账、音乐、链接');
+        if (!kind) throw new Error('type 只能写 文字、图片、表情包、语音、定位、红包、转账、音乐、链接');
+        // 图片、表情包：那句话是画面描述 / 表情包的样子，生图接口来画（图片要开着生图才能直接发；选手机里的图得在弹窗里选）
+        const picture = kind === 'image' || kind === 'sticker';
+        const look = picture ? text.replace(/[[\]【】\r\n]+/g, ' ').trim() : '';
         // 发卡片：把那句话拆进卡片的格子里；能直接拼成卡片就不用再问
-        const fields = kind === 'text' ? null : cardFields(kind, text);
-        const ready = kind === 'text' ? text : (fields.ready ? composeCard(kind, fields.first, fields.second) : '');
+        const fields = kind === 'text' || picture ? null : cardFields(kind, text);
+        const ready = kind === 'text' ? text
+            : kind === 'sticker' ? (look ? formatImage(look, '', true) : '')
+                : kind === 'image' ? (look && settings.imageEnabled ? formatImage(look) : '')
+                    : (fields.ready ? composeCard(kind, fields.first, fields.second) : '');
         const choices = contactChoices();
         // 弹窗里先替 user 选上最近聊过的那个人，要换再点
         const preset = to || !choices.length ? to : choices[0].contact;
@@ -966,19 +1045,19 @@ async function phoneCommand(args, value) {
         if (!to || !ready) {
             const picked = await askCompose({
                 contacts: choices, to: preset, app: app || settings.composeApp || '微信', members, kind,
-                text: kind === 'text' ? text : (kind === 'voice' ? fields.first : ''),
+                text: kind === 'text' ? text : picture ? look : (kind === 'voice' ? fields.first : ''),
                 first: fields?.first ?? '', second: fields?.second ?? '',
                 reply: reply || settings.composeReply,
                 narration, fromBox,
             });
             if (!picked) return '';
-            ({ to, app, members, text, reply, narration } = picked);
+            ({ to, app, members, text, file, photoNote, reply, narration } = picked);
         } else {
             text = ready;
         }
         snapshot.check();
         const draft = fromBox ? snapshot : null;
-        await startThread({ to, app, members, text, reply, time: arg(args?.time), narration, draft });
+        await startThread({ to, app, members, text, file, photoNote, reply, time: arg(args?.time), narration, draft });
         draft?.clear();
     } catch (err) {
         notify('error', String(err?.message ?? err));
@@ -1003,7 +1082,7 @@ function registerCommand() {
             named('members', '群聊的成员名单，用顿号隔开（不含你自己）。聊过的群不用写'),
             named('reply', '发出去以后：phone 对方直接在手机里回；story 交给主 AI 接着写剧情；none 先不发，放进输入框，你接着写正文再自己发', { enumList: ['phone', 'story', 'none'] }),
             named('time', '剧情里的时间 HH:MM。不写就接着最近的手机时间'),
-            named('type', '发什么：文字（默认）、语音、定位、红包、转账、音乐、链接。卡片的两栏用 ｜ 隔开，比如 88｜晚安', { enumList: ['文字', '语音', '定位', '红包', '转账', '音乐', '链接'] }),
+            named('type', '发什么：文字（默认）、图片、表情包、语音、定位、红包、转账、音乐、链接。图片、表情包后面写画面描述 / 表情包的样子，由生图接口画；卡片的两栏用 ｜ 隔开，比如 88｜晚安', { enumList: ['文字', '图片', '表情包', '语音', '定位', '红包', '转账', '音乐', '链接'] }),
         ],
         unnamedArgumentList: [SlashCommandArgument.fromProps({ description: '要说的话。不写就用输入框里已经打好的字', typeList: [ARGUMENT_TYPE.STRING] })],
         helpString: '<div>互动手机：拿起手机主动给人发消息，发出去就是一段手机对话。</div><div>例：<code>/phone</code>（弹窗选人写内容）；<code>/phone to=斯长留 到家了吗</code>；<code>/phone to="{{char}}" reply=story</code>（内容取输入框里的字，发完交给主 AI）；<code>/phone type=红包</code>（弹窗填金额）；<code>/phone to=斯长留 type=语音 我到楼下了</code>。</div>',
@@ -1183,7 +1262,11 @@ function bindEvents() {
     });
     eventSource.on(ev.MORE_MESSAGES_LOADED, () => renderAll());
     eventSource.on(ev.CHARACTER_MESSAGE_RENDERED, rerender);
-    eventSource.on(ev.USER_MESSAGE_RENDERED, rerender);
+    eventSource.on(ev.USER_MESSAGE_RENDERED, (mesId) => {
+        rerender(mesId);
+        // user 自己发出去的一楼里"我"写的图片、表情包：开始画
+        drawSent(Number(mesId));
+    });
     eventSource.on(ev.MESSAGE_UPDATED, rerender);
     eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
         const message = getContext().chat[Number(mesId)];

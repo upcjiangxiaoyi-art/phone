@@ -46,6 +46,44 @@
       "automationId": ""
     },
     {
+      "id": 10,
+      "icon": "fa-image",
+      "showLabel": true,
+      "label": "图片",
+      "title": "发一张图片：选手机里的，或者写一句画面让 AI 画。输入框里已经打了字的话，就是画面描述。",
+      "message": "/phone type=图片",
+      "contextList": [],
+      "preventAutoExecute": true,
+      "isHidden": false,
+      "executeOnStartup": false,
+      "executeOnUser": false,
+      "executeOnAi": false,
+      "executeOnChatChange": false,
+      "executeOnGroupMemberDraft": false,
+      "executeOnNewChat": false,
+      "executeBeforeGeneration": false,
+      "automationId": ""
+    },
+    {
+      "id": 11,
+      "icon": "fa-face-smile",
+      "showLabel": true,
+      "label": "表情包",
+      "title": "发一个表情包：点最近用过的，或者写一句样子让 AI 画。输入框里已经打了字的话，就是表情包的样子。",
+      "message": "/phone type=表情包",
+      "contextList": [],
+      "preventAutoExecute": true,
+      "isHidden": false,
+      "executeOnStartup": false,
+      "executeOnUser": false,
+      "executeOnAi": false,
+      "executeOnChatChange": false,
+      "executeOnGroupMemberDraft": false,
+      "executeOnNewChat": false,
+      "executeBeforeGeneration": false,
+      "automationId": ""
+    },
+    {
       "id": 3,
       "icon": "fa-microphone",
       "showLabel": true,
@@ -179,5 +217,5 @@
       "automationId": ""
     }
   ],
-  "idIndex": 9
+  "idIndex": 11
 }

@@ -417,8 +417,11 @@ test('回复里的语音和定位照常是消息；语音可以连发', () => {
 });
 
 test('主动发卡片：种类中英文都认；两个格子拼成卡片，填得不对是空串', () => {
-    assert.deepEqual(['语音', 'voice', '定位', '位置', '红包', '转账', '音乐', '歌曲', '链接', '文字', 'TEXT', '表情'].map(cards.messageKind),
+    assert.deepEqual(['语音', 'voice', '定位', '位置', '红包', '转账', '音乐', '歌曲', '链接', '文字', 'TEXT', '视频'].map(cards.messageKind),
         ['voice', 'voice', 'location', 'location', 'redpacket', 'transfer', 'music', 'music', 'link', 'text', 'text', '']);
+    // 图片、表情包也能主动发：后面写的是画面描述 / 表情包的样子，由生图接口画
+    assert.deepEqual(['图片', '照片', 'image', '表情包', '表情', 'Sticker'].map(cards.messageKind), ['image', 'image', 'image', 'sticker', 'sticker', 'sticker']);
+    assert.equal(cards.composeCard('image', '一只猫'), '', '图片不是卡片');
     assert.equal(cards.composeCard('voice', ' 我到楼下了 ', '忽略'), '[语音：我到楼下了]');
     assert.equal(cards.composeCard('location', '小区东门', '门卫室旁边'), '[定位：小区东门｜门卫室旁边]');
     assert.equal(cards.composeCard('redpacket', '88', ''), '[红包：恭喜发财，大吉大利｜88.00]');

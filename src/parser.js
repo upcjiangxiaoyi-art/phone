@@ -915,10 +915,10 @@ export function recentPhoneTime(texts) {
     return '';
 }
 
-const KIND_NAMES = { text: 'text', 文字: 'text', 消息: 'text', ...CARD_KINDS, ...Object.fromEntries(Object.keys(CARD_LABELS).map((k) => [k, k])) };
+const KIND_NAMES = { text: 'text', 文字: 'text', 消息: 'text', image: 'image', 图片: 'image', 照片: 'image', sticker: 'sticker', 表情包: 'sticker', 表情: 'sticker', ...CARD_KINDS, ...Object.fromEntries(Object.keys(CARD_LABELS).map((k) => [k, k])) };
 const MONEY_KINDS = new Set(['transfer', 'redpacket']);
 
-/** "语音"、"voice"、"红包"…… -> 消息种类；"文字" 和 "text" 是普通消息；不认识返回空串。 */
+/** "语音"、"voice"、"红包"…… -> 消息种类；"文字" 和 "text" 是普通消息，"图片"是 image，"表情包"是 sticker；不认识返回空串。 */
 export function messageKind(name) {
     return KIND_NAMES[String(name ?? '').trim().toLowerCase()] ?? '';
 }
