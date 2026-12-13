@@ -139,7 +139,7 @@ test('改网名：旧的记进用过的网名，旧楼里写着旧网名的还�
     // 本名优先：真有一个叫这个名字的人，就是那个人
     assert.equal(realName([entry, { name: '160500', nick: '', remark: '' }], '160500'), '160500');
     assert.deepEqual(cleanWas(['a', '', 'a', null, ' b ']), ['a', 'b']);
-    assert.equal(cleanWas(Array.from({ length: 30 }, (_, i) => `n${i}`)).length, 12);
+    assert.equal(cleanWas(Array.from({ length: 40 }, (_, i) => `n${i}`)).length, 30);
 });
 
 test('网名、备注、用过的网名都能认回本名；别名写哪个就是哪个', async () => {
@@ -193,4 +193,37 @@ test('对方的发言写成了用过的网名：也换回本名', () => {
     const map = senderAliases([{ name: '斯长留', nick: '164500', remark: '', was: ['156500'] }], ['斯长留']);
     assert.equal(map.get('156500'), '斯长留');
     assert.equal(map.get('164500'), '斯长留');
+});
+
+// ───────── 手动合并：这个名字其实是 TA ─────────
+
+test('手动合并：记成别名，以后写这个名字都认成 TA；TA 不在通讯录里就加一条', async () => {
+    const { mergeInto, addAlias, realName } = await import('../src/names.js');
+    const start = [{ name: '陈呈', nick: '', remark: '呈哥' }];
+    let list = mergeInto(start, '斯长留', '156500');
+    list = mergeInto(list, '斯长留', '160500');
+    list = mergeInto(list, '斯长留', '166000');
+    assert.deepEqual(list.find((e) => e.name === '斯长留'), { name: '斯长留', nick: '', remark: '', was: ['156500', '160500', '166000'] });
+    assert.equal(start.length, 1, '不改传进来的名单');
+    for (const alias of ['156500', '160500', '166000']) assert.equal(realName(list, alias), '斯长留');
+    assert.equal(realName(list, '164500'), '164500', '没并的不认');
+    // 再并一次不重复；就是本名、现在的网名、备注的不用记
+    assert.deepEqual(mergeInto(list, '斯长留', '160500').find((e) => e.name === '斯长留').was, ['156500', '166000', '160500']);
+    assert.equal(mergeInto(list, '斯长留', '斯长留').find((e) => e.name === '斯长留').was.length, 3);
+    assert.deepEqual(addAlias([{ name: '斯长留', nick: 'S.', remark: '大笨蛋' }], '斯长留', 'S.'), [{ name: '斯长留', nick: 'S.', remark: '大笨蛋' }]);
+    assert.deepEqual(addAlias([{ name: '斯长留', nick: 'S.', remark: '大笨蛋' }], '斯长留', '大笨蛋'), [{ name: '斯长留', nick: 'S.', remark: '大笨蛋' }]);
+});
+
+test('手动合并：这个名字自己在通讯录里占着一条的，并进本人；有备注也并', async () => {
+    const { mergeInto } = await import('../src/names.js');
+    // 以前"166000"被当成一个人，回短信的模型还给"TA"起了网名、user 给了备注
+    const list = mergeInto([
+        { name: '斯长留', nick: '阿留', remark: '' },
+        { name: '166000', nick: '存钱罐', remark: '小财迷', was: ['旧的'] },
+    ], '斯长留', '166000');
+    assert.deepEqual(list, [{ name: '斯长留', nick: '阿留', remark: '小财迷', was: ['旧的', '存钱罐', '166000'] }]);
+    // 本人已经有备注：不抢
+    assert.equal(mergeInto([{ name: '斯长留', nick: '', remark: '大笨蛋' }, { name: '166000', nick: '', remark: '小财迷' }], '斯长留', '166000')[0].remark, '大笨蛋');
+    // 这个名字是另一个人的别名之一：不乱动，说清楚
+    assert.throws(() => mergeInto([{ name: '陆羽/小羽', nick: '', remark: '' }], '斯长留', '小羽'), /别名/);
 });

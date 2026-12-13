@@ -10,9 +10,9 @@ export function cleanName(value) {
     return String(value ?? '').replace(/[\r\n<>"[\]【】]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 }
 
-const MAX_WAS = 12;
+const MAX_WAS = 30;
 
-/** 用过的网名：只留字，去掉空的和重复的，最多留最近的十来个。 */
+/** 用过的网名、别名：只留字，去掉空的和重复的，最多留最近的 30 个。 */
 export function cleanWas(raw) {
     const out = [];
     for (const item of Array.isArray(raw) ? raw : []) {
@@ -58,6 +58,49 @@ export function setNick(entry, nick) {
     entry.nick = next;
     entry.was = was.slice(-MAX_WAS);
     return entry;
+}
+
+/**
+ * user 手动说"这个名字其实是 TA"：把 alias 记成 target 的别名（放进用过的网名里），返回新的名单。
+ * target 还不在通讯录里就加一条；alias 就是 TA 的本名、现在的网名、备注时不用记。
+ * @returns {object[]} 新的名单（不改传进来的）
+ */
+export function addAlias(raw, target, alias) {
+    const list = (Array.isArray(raw) ? raw : []).map((entry) => ({ ...entry }));
+    const name = String(target ?? '').trim();
+    const other = cleanName(alias);
+    if (!name || !other || name === other) return list;
+    let entry = list.find((item) => splitNames(item.name).includes(name));
+    if (!entry) {
+        entry = { name, nick: '', remark: '' };
+        list.push(entry);
+    }
+    if (splitNames(entry.name).includes(other) || cleanName(entry.nick) === other || cleanName(entry.remark) === other) return list;
+    entry.was = cleanWas([...cleanWas(entry.was).filter((item) => item !== other), other]);
+    return list;
+}
+
+/**
+ * user 手动合并：alias 这个名字其实是 target。记成别名；alias 自己在通讯录里占着一条的（以前被当成一个人），
+ * 那一条并进 target：它的网名、用过的网名都算 target 用过的，备注 target 没有才拿过来。
+ * @returns {object[]} 新的名单（不改传进来的）
+ */
+export function mergeInto(raw, target, alias) {
+    const name = String(target ?? '').trim();
+    const other = cleanName(alias);
+    const list = (Array.isArray(raw) ? raw : []).map((entry) => ({ ...entry }));
+    if (!name || !other || name === other) return list;
+    const ghost = list.find((entry) => splitNames(entry.name).includes(other) && !splitNames(entry.name).includes(name));
+    if (ghost && splitNames(ghost.name).length > 1) throw new Error(`「${other}」是通讯录里「${ghost.name}」的别名，先到设置的通讯录里把它拿掉`);
+    if (ghost) list.splice(list.indexOf(ghost), 1);
+    const next = addAlias(list, name, other);
+    const owner = next.find((entry) => splitNames(entry.name).includes(name));
+    if (ghost && owner) {
+        const mine = [cleanName(owner.nick), cleanName(owner.remark), ...splitNames(owner.name)];
+        owner.was = cleanWas([...cleanWas(ghost.was), cleanName(ghost.nick), ...cleanWas(owner.was)].filter((item) => item && !mine.includes(item)));
+        if (!cleanName(owner.remark) && cleanName(ghost.remark)) owner.remark = cleanName(ghost.remark);
+    }
+    return mendBook(next).list;
 }
 
 /**
@@ -148,7 +191,7 @@ export function bookPrompt(book, { userName = '', myNick = '', auto = false } = 
         !rows.length && '（现在还没有人有网名或备注）',
         mine && `${user} 自己的网名：「${mine}」`,
         `这些名字只在正文叙述里自然地用：${user} 手机上亮起来的是备注，没有备注的是网名；别人搜到、看到的是网名。<phone> 标签里的 contact、members 和每一行的发送者永远写本名，不要写网名和备注。`,
-        auto && `网名由各人自己决定：单聊的 <phone> 标签可以多写一个 nick="网名"，写的是 contact 这个人自己起的网名，比如 <phone app="微信" owner="user" contact="本名" nick="TA 的网名">（群聊、朋友圈不写）。上面还没有网名的人第一次发来消息时，按人设替 TA 起一个写上：像 TA 自己会起的，符合性格、年龄和审美，不超过 12 个字，一般不直接用本名。已经有网名的人不用再写 nick；只有剧情里 TA 真的把网名改了（心情、处境有了大变化，很少），才写上新的。`,
+        auto && `网名由各人自己决定：单聊的 <phone> 标签可以多写一个 nick="网名"，写的是 contact 这个人自己起的网名，比如 <phone app="微信" owner="user" contact="本名" nick="TA 的网名">（群聊、朋友圈不写）。上面还没有网名的人第一次发来消息时，按人设替 TA 起一个写上：像 TA 自己会起的，符合性格、年龄和审美，不超过 12 个字，一般不直接用本名。已经有网名的人不用再写 nick；只有剧情里 TA 真的把网名改了（心情、处境有了大变化，很少），才写上新的——这时 contact 还是写本名，新网名只写在 nick 里，不要把新网名写进 contact。`,
         '</手机通讯录>',
     ].filter(Boolean).join('\n');
 }

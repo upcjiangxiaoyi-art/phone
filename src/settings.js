@@ -1,7 +1,7 @@
 // 设置的默认值、读写，以及扩展面板里的配置页。
 
 import { contactsChanged, flushLooks, lookScope, myNick, saveScopeContacts, saveScopeLooks, scopeContacts, scopeLooks, setMyNick } from './looks.js';
-import { setNick } from './names.js';
+import { cleanWas, setNick } from './names.js';
 import { WORLDBOOK_NAME, applySpeakRule } from './worldbook.js';
 
 export const SETTINGS_KEY = 'interactive_phone';
@@ -779,13 +779,25 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                 contactsDone();
                 renderContacts();
             });
+            // 用过的网名、别名：主 AI 把这些名字写进标签的 contact 时，都认成这个人
+            const was = Object.assign(document.createElement('input'), { className: 'text_pole flex1', type: 'text', placeholder: '别名 / 用过的网名，用顿号隔开（主 AI 把这些写成 contact 时认成 TA）', value: cleanWas(entry.was).join('、') });
+            was.dataset.contact = 'was';
+            was.addEventListener('change', () => {
+                entry.was = cleanWas(was.value.split(/[、,，;；/]+/));
+                was.value = entry.was.join('、');
+                save();
+                contactsDone();
+            });
             const head = document.createElement('div');
             head.className = 'flex-container';
             head.append(name, del);
             const line = document.createElement('div');
             line.className = 'flex-container';
             line.append(nick, wand, remark);
-            row.append(head, line);
+            const more = document.createElement('div');
+            more.className = 'flex-container';
+            more.append(was);
+            row.append(head, line, more);
             return row;
         }));
         addContact.onclick = () => {

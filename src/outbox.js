@@ -125,11 +125,14 @@ function group(label, node) {
  * @param {string} [init.second] 卡片第二格
  * @param {string} [init.narration] 手机前面的正文（旁白、对白），和手机消息发在同一楼
  * @param {boolean} [init.fromBox] 内容是从酒馆输入框里拿来的：给一个把正文和要发的话对调的按钮
+ * @param {object} [init.manage] 整理联系人用的几个函数，都返回整理以后的全部联系人（去掉的带 hidden: true）：
+ *   all() 全部联系人；merge(alias, target) 把 alias 并到 target 身上；hide(name, hidden) 从列表里去掉 / 放回来；
+ *   guess(name) 猜这个名字是谁（没有头绪返回空串）
  * @returns {Promise<{to: string, app: string, members: string[], text: string, file: File|null, photoNote: string, reply: string, narration: string} | null>}
  *   text 是可以直接写进正文的内容（卡片、让 AI 画的图片、表情包已经拼成方括号）；
  *   file 是从手机里选的图片（还没上传），photoNote 是 user 写的"图片里是什么"；取消了是 null
  */
-export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone', narration = '', fromBox = false } = {}) {
+export async function askCompose({ contacts = [], to = '', app = '', members = [], kind = 'text', text = '', first = '', second = '', reply = 'phone', narration = '', fromBox = false, manage = null } = {}) {
     const ctx = getContext();
     const root = el('div', 'stphone-compose');
     root.append(el('h3', '', '📱 发消息'));
@@ -318,13 +321,123 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         body().focus();
     };
     const chips = el('div', 'stphone-compose-chips');
-    for (const c of contacts) {
-        const chip = el('button', 'menu_button stphone-compose-chip', c.members?.length ? `${c.contact}（群）` : c.contact);
-        chip.type = 'button';
-        if (c.app && contacts.some(other => other.contact === c.contact && other.app !== c.app)) chip.textContent += ' · ' + c.app;
-        chip.addEventListener('click', () => pick(c));
-        chips.append(chip);
-    }
+    // 整理：同一个人被写成了好几个名字（主 AI 把网名写进了标签）的并到本人身上；不想看到的从这里去掉
+    let managing = false;
+    let everyone = contacts;
+    const manageBox = el('div', 'stphone-compose-manage');
+    manageBox.hidden = true;
+    const manageBtn = el('button', 'menu_button stphone-compose-chip stphone-compose-tidy', '整理');
+    manageBtn.type = 'button';
+    manageBtn.title = '同一个人出现了好几个名字、或者有不想看到的名字：点这里整理';
+    const drawChips = () => {
+        const shown = managing ? everyone : contacts.filter((c) => !c.hidden);
+        chips.replaceChildren();
+        for (const c of shown) {
+            const chip = el('button', 'menu_button stphone-compose-chip', c.members?.length ? `${c.contact}（群）` : c.contact);
+            chip.type = 'button';
+            chip.dataset.name = c.contact;
+            if (c.app && shown.some(other => other.contact === c.contact && other.app !== c.app)) chip.textContent += ' · ' + c.app;
+            chip.classList.toggle('stphone-compose-chip--hidden', !!c.hidden);
+            chip.classList.toggle('stphone-compose-chip--edit', managing);
+            chip.addEventListener('click', () => (managing ? tidy(c) : pick(c)));
+            chips.append(chip);
+        }
+        if (manage && (managing || shown.length)) {
+            manageBtn.textContent = managing ? '整理好了' : '整理';
+            manageBtn.classList.toggle('stphone-compose-kind--on', managing);
+            chips.append(manageBtn);
+        }
+    };
+    const refresh = (all) => {
+        everyone = Array.isArray(all) ? all : everyone;
+        contacts = everyone;
+        manageBox.hidden = true;
+        drawChips();
+    };
+    // 点了一个名字：并到谁身上，或者去掉 / 放回来
+    const tidy = (c) => {
+        const group = !!c.members?.length;
+        const others = [...new Set(everyone.filter((o) => !o.members?.length && o.contact !== c.contact).map((o) => o.contact))];
+        const title = el('div', 'stphone-compose-manage-title', `「${c.contact}」${group ? '（群）' : ''}`);
+        const rows = [title];
+        const fail = el('div', 'stphone-compose-error');
+        const act = async (job, next = '') => {
+            fail.textContent = '';
+            try {
+                const all = await job();
+                const moved = toInput.value.trim() === c.contact;
+                refresh(all);
+                // 「发给谁」里填的正是这个名字：并掉了就换成本人，去掉了就清空
+                if (moved) {
+                    toInput.value = next;
+                    follow();
+                }
+            } catch (err) {
+                fail.textContent = String(err?.message ?? err);
+            }
+        };
+        if (!group && !c.hidden) {
+            const row = el('div', 'stphone-compose-manage-row');
+            const select = el('select', 'text_pole');
+            for (const name of others) {
+                const option = el('option', '', name);
+                option.value = name;
+                select.append(option);
+            }
+            const typed = el('option', '', '别的名字…');
+            typed.value = '';
+            select.append(typed);
+            const guess = manage.guess?.(c.contact) ?? '';
+            select.value = others.includes(guess) ? guess : (others[0] ?? '');
+            const other = el('input', 'text_pole');
+            other.type = 'text';
+            other.placeholder = 'TA 的本名';
+            other.hidden = select.value !== '';
+            select.addEventListener('change', () => {
+                other.hidden = select.value !== '';
+                if (!other.hidden) other.focus();
+            });
+            const merge = el('button', 'menu_button stphone-compose-pick', '合并');
+            merge.type = 'button';
+            merge.dataset.tidy = 'merge';
+            merge.addEventListener('click', () => {
+                const target = (select.value || other.value).trim();
+                if (!target) {
+                    fail.textContent = '写上 TA 的本名';
+                    other.focus();
+                    return;
+                }
+                act(() => manage.merge(c.contact, target), target);
+            });
+            row.append(el('span', '', '其实是'), select, other, merge);
+            rows.push(row, el('div', 'stphone-compose-note', '合并以后，这个名字的聊天记录都算到 TA 身上，标签里的名字换成 TA 的本名；以后主 AI 再写这个名字也认得。'));
+        }
+        const last = el('div', 'stphone-compose-manage-row');
+        const hide = el('button', 'menu_button stphone-compose-pick', c.hidden ? '放回列表' : '从这里去掉');
+        hide.type = 'button';
+        hide.dataset.tidy = c.hidden ? 'show' : 'hide';
+        hide.title = c.hidden ? '' : '只是不在这排名字里显示，聊天记录不动';
+        hide.addEventListener('click', () => act(() => manage.hide(c.contact, !c.hidden)));
+        const back = el('button', 'menu_button stphone-compose-pick', '算了');
+        back.type = 'button';
+        back.addEventListener('click', () => { manageBox.hidden = true; });
+        last.append(hide, back);
+        rows.push(last, fail);
+        manageBox.replaceChildren(...rows);
+        manageBox.hidden = false;
+    };
+    manageBtn.addEventListener('click', async () => {
+        managing = !managing;
+        manageBox.hidden = true;
+        if (managing) {
+            try {
+                everyone = await manage.all();
+            } catch { /* 拿不到就用手上这份 */ }
+        }
+        contacts = everyone;
+        drawChips();
+    });
+    drawChips();
     // 手打名字也一样：认出是聊过的群就带上成员名单，换成别人就把上一个人的名单拿掉
     toInput.addEventListener('input', follow);
     appInput.addEventListener('input', follow);
@@ -335,6 +448,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         ...(story.swap ? [story.swap] : []),
         field('发给谁', toInput),
         chips,
+        manageBox,
         group('发什么', kinds),
         photoField,
         noteField,

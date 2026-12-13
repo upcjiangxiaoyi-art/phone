@@ -1248,6 +1248,57 @@ img.stphone-zoom {
     font-size: 0.9em;
 }
 
+.stphone-compose-tidy.menu_button {
+    opacity: 0.75;
+    border-style: dashed;
+}
+
+.stphone-compose-chip--edit.menu_button {
+    border-style: dashed;
+}
+
+.stphone-compose-chip--hidden.menu_button {
+    opacity: 0.45;
+    text-decoration: line-through;
+}
+
+/* 整理联系人：点了一个名字以后的那一小块 */
+.stphone-compose-manage {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px dashed var(--SmartThemeBorderColor, rgba(127, 127, 127, 0.5));
+    border-radius: 8px;
+    text-align: left;
+}
+
+.stphone-compose-manage[hidden],
+.stphone-compose-manage [hidden] {
+    display: none;
+}
+
+.stphone-compose-manage-title {
+    font-weight: 600;
+}
+
+.stphone-compose-manage-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.stphone-compose-manage-row .text_pole {
+    flex: 1 1 8em;
+    width: auto;
+    margin: 0;
+}
+
+.stphone-compose-manage .stphone-compose-error:empty {
+    display: none;
+}
+
 .stphone-compose-error {
     min-height: 1.2em;
     color: var(--warning, #e0564a);

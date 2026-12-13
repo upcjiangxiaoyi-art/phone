@@ -6,7 +6,7 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
-import { bookPrompt, cleanName, cleanWas, findContact, mendBook, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
+import { bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
@@ -850,25 +850,88 @@ async function postUserFloor(text) {
     return message;
 }
 
-/** 这段聊天里能直接点的联系人：手机里聊过的人和群，再加上当前角色（群聊卡是各个成员）。 */
-function contactChoices() {
+const HIDDEN_KEY = 'stphone_hidden_contacts';
+
+/** 这段聊天里 user 不想在「发消息」里看到的名字（存在这段聊天自己的元数据里）。 */
+function hiddenContacts() {
+    const raw = getContext().chatMetadata?.[HIDDEN_KEY];
+    return Array.isArray(raw) ? raw.filter((name) => typeof name === 'string') : [];
+}
+
+function setContactHidden(name, hidden) {
+    const ctx = getContext();
+    if (!ctx.chatMetadata) throw new Error('先打开一段聊天');
+    const list = hiddenContacts().filter((item) => item !== name);
+    if (hidden) list.push(name);
+    if (list.length) ctx.chatMetadata[HIDDEN_KEY] = list.slice(-200);
+    else delete ctx.chatMetadata[HIDDEN_KEY];
+    (ctx.saveMetadataDebounced ?? ctx.saveMetadata)?.();
+}
+
+/**
+ * 这段聊天里能直接点的联系人：手机里聊过的人和群，再加上当前角色（群聊卡是各个成员）。
+ * @param {object} [o]
+ * @param {boolean} [o.all] 整理的时候用：多列一些，user 去掉的也带上（hidden: true）
+ */
+function contactChoices({ all = false } = {}) {
     const ctx = getContext();
     // 旧楼里写着网名、备注的（主 AI 写的）：认回本名，同一个人只留一个
     const { book } = phoneBook();
+    const gone = new Set(hiddenContacts());
     const seen = new Map();
-    for (const c of knownContacts(ctx.chat, ctx.name1, 16)) {
+    for (const c of knownContacts(ctx.chat, ctx.name1, 40)) {
         const contact = c.members.length ? c.contact : realName(book, c.contact);
         const key = JSON.stringify([c.app, contact]);
-        if (!seen.has(key)) seen.set(key, { ...c, contact });
+        if (!seen.has(key)) seen.set(key, { ...c, contact, hidden: gone.has(contact) });
     }
-    const list = [...seen.values()].slice(0, 8);
+    const list = all ? [...seen.values()] : [...seen.values()].filter((c) => !c.hidden).slice(0, 8);
     const names = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
     for (const name of names) {
-        if (name && !list.some((c) => c.contact === name)) list.push({ contact: name, app: '', members: [] });
+        if (name && !list.some((c) => c.contact === name) && (all || !gone.has(name))) list.push({ contact: name, app: '', members: [], hidden: gone.has(name) });
     }
     return list;
+}
+
+/**
+ * user 手动说"这个名字其实是 TA"：记成 TA 的别名，旧楼的标签换回 TA 的本名。
+ * 主 AI 自己在剧情里给角色改了网名、又把网名写进 contact 的时候，插件认不出来，靠这个。
+ */
+async function mergeContact(alias, target) {
+    const scope = lookScope();
+    if (scope.kind === 'none') throw new Error('先打开一段聊天');
+    const other = cleanName(alias);
+    // 填的也可能是 TA 的网名、备注：认回本名
+    const real = realName(phoneBook().book, String(target ?? '').replace(/["<>\r\n]/g, '').trim());
+    if (!other || !real) throw new Error('写上 TA 的本名');
+    if (real === other) throw new Error('这就是 TA 的本名，不用合并');
+    const { name1 } = getContext();
+    if (real === ME || real === name1) throw new Error('不能并到你自己身上');
+    saveScopeContacts(scope, mergeInto(scopeContacts(scope), real, other));
+    await flushLooks();
+    if (hiddenContacts().includes(other)) setContactHidden(other, false);
+    // 通讯录变了：旧楼里写着这个名字的标签换回本名（canonChat），面板重画
+    contactsChanged();
+}
+
+/** 猜这个名字是谁：写着这个名字的对话里，对方的发言前面要是一直写着另一个认识的人，就是 TA。 */
+function guessOwner(name) {
+    const ctx = getContext();
+    const speakers = new Set();
+    for (const message of ctx.chat) {
+        if (!mayHaveBlocks(message?.mes)) continue;
+        for (const block of findPhoneBlocks(message.mes)) {
+            if (block.screen || isFeedBlock(block) || block.members.length || block.contact !== name) continue;
+            for (const line of parseLines(block.body)) {
+                if (line.type === 'msg' && line.sender !== ME && line.sender !== ctx.name1) speakers.add(line.sender);
+            }
+        }
+    }
+    speakers.delete(name);
+    if (speakers.size === 1) return realName(phoneBook().book, [...speakers][0]);
+    // 没线索：单人卡多半就是这张卡的角色
+    return ctx.groupId ? '' : (ctx.characters?.[ctx.characterId]?.name ?? '');
 }
 
 /**
@@ -1049,6 +1112,18 @@ async function phoneCommand(args, value) {
                 first: fields?.first ?? '', second: fields?.second ?? '',
                 reply: reply || settings.composeReply,
                 narration, fromBox,
+                manage: {
+                    all: () => contactChoices({ all: true }),
+                    merge: async (alias, target) => {
+                        await mergeContact(alias, target);
+                        return contactChoices({ all: true });
+                    },
+                    hide: (name, hidden) => {
+                        setContactHidden(name, hidden);
+                        return contactChoices({ all: true });
+                    },
+                    guess: guessOwner,
+                },
             });
             if (!picked) return '';
             ({ to, app, members, text, file, photoNote, reply, narration } = picked);
