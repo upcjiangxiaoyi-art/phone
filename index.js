@@ -22,6 +22,8 @@ import { autoPicks, findSticker, findStickerInChat, forgetSticker, rememberStick
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
+// 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
+const VERSION = '0.24.2';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -1814,6 +1816,7 @@ async function init() {
         onComment,
     });
     mountSettings({
+        version: VERSION,
         onChange: (key) => {
             if (key === 'skin' || key === 'panelHeight') applySkin();
             // 开关生图后，描述卡片上"点这里生成"的提示要跟着变
@@ -1862,7 +1865,7 @@ async function init() {
     } catch (err) {
         console.debug(LOG, '拿不到酒馆的代码高亮函数，带手机的楼层里代码块不高亮', err);
     }
-    console.log(LOG, '已加载');
+    console.log(LOG, '已加载', VERSION);
 }
 
 globalThis.jQuery(() => {

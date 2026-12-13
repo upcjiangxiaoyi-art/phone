@@ -166,7 +166,7 @@ const HTML = `
 <div class="stphone-settings">
   <div class="inline-drawer">
     <div class="inline-drawer-toggle inline-drawer-header">
-      <b>互动手机</b>
+      <b>互动手机 <span class="stphone-version" title="当前页面加载的互动手机版本"></span></b>
       <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
     <div class="inline-drawer-content">
@@ -417,6 +417,7 @@ function referenceOptions(sets, current) {
 
 /**
  * @param {object} hooks
+ * @param {string} hooks.version 当前加载的互动手机版本
  * @param {(key: string) => void} hooks.onChange 某项设置改了之后
  * @param {() => Promise<string>} hooks.onTest 测试连接，返回模型的回话
  * @param {() => Promise<string[]>} hooks.onFetchModels 拉自定义接口的模型列表
@@ -432,11 +433,12 @@ export function refreshContactsList() {
     onContactsShown();
 }
 
-export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, onPickNick = async () => '', getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
+export function mountSettings({ version, onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, onPickNick = async () => '', getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
     const root = host.querySelector('.stphone-settings');
+    if (version) root.querySelector('.stphone-version').textContent = `v${version}`;
     const settings = getSettings();
     const toastr = globalThis.toastr;
     // 分类切换只动 hidden，保留表单节点、文件选择和未保存的输入。
