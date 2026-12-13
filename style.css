@@ -3022,3 +3022,51 @@ img.stphone-zoom {
     .stphone .stphone-post-meta { flex-wrap: wrap; }
     .stphone-input-host { scroll-margin-block: 12px; }
 }
+
+/* 通讯录：网名和备注 */
+.stphone-title--tap {
+    cursor: pointer;
+}
+
+.stphone-contact-nick {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.stphone-contact-nick .text_pole {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.stphone-contact-nick .menu_button {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+/* 设置里通讯录的一行：上面本名，下面网名和备注 */
+.stphone-contacts-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stphone-contacts-list:empty::before {
+    content: '还没有。聊天里点手机面板的标题也能加。';
+    opacity: 0.6;
+    font-size: 0.9em;
+}
+
+.stphone-contact-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+}
+
+.stphone-contact-row .text_pole {
+    margin: 0;
+}

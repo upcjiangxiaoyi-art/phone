@@ -1,6 +1,6 @@
 // 设置的默认值、读写，以及扩展面板里的配置页。
 
-import { flushLooks, lookScope, saveScopeLooks, scopeLooks } from './looks.js';
+import { contactsChanged, flushLooks, lookScope, myNick, saveScopeContacts, saveScopeLooks, scopeContacts, scopeLooks, setMyNick } from './looks.js';
 import { WORLDBOOK_NAME, applySpeakRule } from './worldbook.js';
 
 export const SETTINGS_KEY = 'interactive_phone';
@@ -51,6 +51,9 @@ export const defaults = Object.freeze({
     imageStyle: '',
     imageLooks: [], // 所有卡通用的人物 [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]；每张卡自己的人物存在卡里，见 looks.js
     imageLooksByGroup: null, // 群聊自己的人物：{ 群 id: [同上] }
+    contactsByGroup: null, // 群聊自己的通讯录：{ 群 id: [{ name: 本名, nick: 网名, remark: 备注 }] }；每张卡的存在卡里
+    userNicks: null, // user 自己的网名：{ 人设名: 网名 }
+    contactsInject: true, // 把网名和备注告诉主 AI
     atelierRatio: '', // '' = 画笺预设的默认尺寸 | square | portrait | landscape
     atelierQuality: '',
     atelierPreset: '', // '' = 跟随画笺当前用的预设 | 画笺里某个 API 预设的 id（手机单独用一个）
@@ -87,6 +90,8 @@ export function getSettings() {
     if (OLD_IMAGE_RULES.includes(s.imageRule)) s.imageRule = DEFAULT_IMAGE_RULE;
     if (!Array.isArray(s.imageLooks)) s.imageLooks = [];
     if (!s.imageLooksByGroup || typeof s.imageLooksByGroup !== 'object' || Array.isArray(s.imageLooksByGroup)) s.imageLooksByGroup = {};
+    if (!s.contactsByGroup || typeof s.contactsByGroup !== 'object' || Array.isArray(s.contactsByGroup)) s.contactsByGroup = {};
+    if (!s.userNicks || typeof s.userNicks !== 'object' || Array.isArray(s.userNicks)) s.userNicks = {};
     return s;
 }
 
@@ -228,6 +233,16 @@ const HTML = `
         <div class="menu_button menu_button_icon" id="stphone_reset_preset"><i class="fa-solid fa-rotate-left"></i><span>恢复默认预设</span></div>
       </div>
 
+      <h4>通讯录（网名和备注）</h4>
+      <small>微信、QQ 上每个人都有自己起的网名，你也可以给他们改备注。手机面板上显示的是：备注 &gt; 网名 &gt; 本名。正文里的手机标签照旧写本名，什么都不用改。在聊天里点手机面板的标题也能改。</small>
+      <label><span id="stphone_my_nick_label">你的网名</span><input class="text_pole" type="text" id="stphone_my_nick" maxlength="24" placeholder="不填就显示本名"></label>
+      <div class="stphone-looks-head"><b class="stphone-contacts-title">这张卡的联系人</b><small class="stphone-contacts-note"></small></div>
+      <div class="stphone-contacts-list"></div>
+      <div class="flex-container">
+        <div class="menu_button menu_button_icon" id="stphone_add_contact"><i class="fa-solid fa-user-plus"></i><span>添加联系人</span></div>
+      </div>
+      <label class="checkbox_label"><input type="checkbox" data-k="contactsInject"><span>把网名和备注告诉主 AI（正文里就能写出“屏幕上亮起的备注是……”这种细节；备注对方不知道）</span></label>
+
       <h4>图片</h4>
       <label class="checkbox_label"><input type="checkbox" data-k="imageEnabled"><span>对方可以发图片（需要生图接口）</span></label>
       <div data-when="imageEnabled=true">
@@ -340,7 +355,15 @@ function writeInput(el, value) {
  * @param {(name: string) => Promise<string>} hooks.onExtractLook 让模型从设定里整理出这个人的长相，没有就返回空串
  * @param {() => {available: boolean, version: string, sets: {id: string, name: string, count: number}[], character: string, presets: {supported: boolean, presets: {id: string, name: string, model: string, size: string, quality: string}[], active: string, provider: string}}} [hooks.getAtelierInfo] 画笺在不在、有哪些参考图组和 API 预设
  */
-export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
+/** 通讯录在别处（聊天面板里）改了以后，设置页的名单怎么刷新 */
+let onContactsShown = () => {};
+
+/** 设置页里的通讯录名单重画一遍（没挂设置页时什么都不做）。 */
+export function refreshContactsList() {
+    onContactsShown();
+}
+
+export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, onPickNick = async () => '', getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -640,10 +663,121 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         renderLooks();
         commonList.lastElementChild?.querySelector('input')?.focus();
     });
+    // ── 通讯录：网名和备注 ──
+    const contactList = root.querySelector('.stphone-contacts-list');
+    const contactTitle = root.querySelector('.stphone-contacts-title');
+    const contactNote = root.querySelector('.stphone-contacts-note');
+    const addContact = root.querySelector('#stphone_add_contact');
+    const myNickInput = root.querySelector('#stphone_my_nick');
+    const myNickLabel = root.querySelector('#stphone_my_nick_label');
+    // 写完一格：落盘，面板和给主 AI 的那段话跟着换。
+    // 这里自己改的不用重画名单：写完一格去点下一格的那一下，重画会把刚点的格子换掉
+    let editingHere = false;
+    const contactsDone = () => {
+        flushLooks();
+        editingHere = true;
+        try {
+            contactsChanged();
+        } finally {
+            editingHere = false;
+        }
+    };
+    myNickInput.addEventListener('input', () => setMyNick(myNickInput.value));
+    myNickInput.addEventListener('change', contactsDone);
+    const renderContacts = () => {
+        const scope = lookScope();
+        const list = scopeContacts(scope);
+        const save = () => saveScopeContacts(scope, list);
+        const here = scope.kind === 'group' ? '这个群' : '这张卡';
+        const me = getContext().name1 ?? '';
+        myNickLabel.textContent = me ? `你的网名（${me}）` : '你的网名';
+        if (document.activeElement !== myNickInput) myNickInput.value = myNick();
+        contactTitle.textContent = scope.kind === 'none' ? '这张卡的联系人' : `${here}的联系人（${scope.label}）`;
+        contactNote.textContent = scope.kind === 'card' ? '存在这张角色卡里，换卡自动换。'
+            : scope.kind === 'group' ? '只在这个群聊里生效。群里每张卡自己存的也会一起生效。'
+                : '先打开一段聊天。';
+        addContact.classList.toggle('disabled', scope.kind === 'none');
+        contactList.replaceChildren(...list.map((entry) => {
+            const row = document.createElement('div');
+            row.className = 'stphone-contact-row';
+            const input = (key, placeholder) => {
+                const node = Object.assign(document.createElement('input'), { className: 'text_pole flex1', type: 'text', placeholder, value: entry[key] ?? '' });
+                node.dataset.contact = key;
+                if (key !== 'name') node.maxLength = 24;
+                node.addEventListener('input', () => {
+                    entry[key] = node.value;
+                    save();
+                });
+                node.addEventListener('change', contactsDone);
+                return node;
+            };
+            const name = input('name', '本名，如 斯长留/长留');
+            const nick = input('nick', '网名（TA 自己起的）');
+            const remark = input('remark', '备注（你给 TA 起的）');
+            const wand = Object.assign(document.createElement('div'), { className: 'menu_button fa-solid fa-wand-magic-sparkles', title: '让 TA 自己起一个网名（AI 按人设想）' });
+            const del = Object.assign(document.createElement('div'), { className: 'menu_button fa-solid fa-trash', title: '删除这个联系人的网名和备注' });
+            wand.addEventListener('click', async () => {
+                if (wand.classList.contains('disabled')) return;
+                if (!name.value.trim()) {
+                    toastr?.warning('先填上本名', '互动手机');
+                    return;
+                }
+                wand.classList.add('disabled');
+                toastr?.info('TA 正在想网名…', '互动手机');
+                try {
+                    const picked = await onPickNick(name.value);
+                    if (!picked) toastr?.warning('没想出来，再点一次或者自己写', '互动手机');
+                    else if (list.includes(entry)) {
+                        entry.nick = picked;
+                        nick.value = picked;
+                        save();
+                        contactsDone();
+                    }
+                } catch (err) {
+                    toastr?.error(String(err?.message ?? err), '互动手机：起网名失败', { timeOut: 10000 });
+                } finally {
+                    wand.classList.remove('disabled');
+                }
+            });
+            del.addEventListener('click', () => {
+                list.splice(list.indexOf(entry), 1);
+                save();
+                contactsDone();
+                renderContacts();
+            });
+            const head = document.createElement('div');
+            head.className = 'flex-container';
+            head.append(name, del);
+            const line = document.createElement('div');
+            line.className = 'flex-container';
+            line.append(nick, wand, remark);
+            row.append(head, line);
+            return row;
+        }));
+        addContact.onclick = () => {
+            if (scope.kind === 'none') {
+                toastr?.warning('先打开一段聊天，才知道是哪张卡', '互动手机');
+                return;
+            }
+            const guess = list.length || scope.kind !== 'card' ? '' : (getContext().name2 ?? '');
+            list.push({ name: guess, nick: '', remark: '' });
+            save();
+            flushLooks();
+            renderContacts();
+            contactList.lastElementChild?.querySelector(guess ? '[data-contact="nick"]' : '[data-contact="name"]')?.focus();
+        };
+    };
+    renderContacts();
+    // 在聊天面板里改了备注：这里的名单跟着换
+    onContactsShown = () => {
+        if (!editingHere) renderContacts();
+    };
+
     // 换卡、换聊天：把上一张卡没写完的先写掉，名单换成这张卡的
     getContext().eventSource.on((getContext().eventTypes ?? getContext().event_types).CHAT_CHANGED, () => {
         flushLooks();
         renderLooks();
+        renderContacts();
     });
 
     root.querySelector('#stphone_reset_image_rule').addEventListener('click', () => {

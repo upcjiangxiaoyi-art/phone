@@ -459,3 +459,66 @@ export async function importQuickReplies() {
     if (enable instanceof HTMLInputElement && !enable.checked) enable.click();
     return true;
 }
+
+/**
+ * 点聊天标题出来的小弹窗：给这个人改备注、起网名。
+ * @param {object} o
+ * @param {string} o.name 本名
+ * @param {string} o.app 在哪个 app 里
+ * @param {string} o.nick 现在的网名
+ * @param {string} o.remark 现在的备注
+ * @param {() => Promise<string>} [o.onPickNick] 让 AI 按人设给 TA 起一个网名
+ * @returns {Promise<{nick: string, remark: string} | null>} 取消返回 null
+ */
+export async function askContact({ name, app = '', nick = '', remark = '', onPickNick }) {
+    const ctx = getContext();
+    const root = el('div', 'stphone-compose stphone-contact-card');
+    root.append(el('h3', '', name));
+    root.append(el('small', '', `${app || '手机'}上显示的名字：有备注显示备注，没有就显示网名，都没有才显示本名。正文里照旧是本名，不用管。`));
+    const remarkInput = el('input', 'text_pole');
+    remarkInput.type = 'text';
+    remarkInput.maxLength = 24;
+    remarkInput.value = remark;
+    remarkInput.placeholder = '你给 TA 起的，只有你看得到';
+    remarkInput.dataset.contact = 'remark';
+    const nickInput = el('input', 'text_pole');
+    nickInput.type = 'text';
+    nickInput.maxLength = 24;
+    nickInput.value = nick;
+    nickInput.placeholder = 'TA 自己起的名字';
+    nickInput.dataset.contact = 'nick';
+    const nickRow = el('div', 'stphone-contact-nick');
+    nickRow.append(nickInput);
+    const error = el('div', 'stphone-compose-error');
+    if (onPickNick) {
+        const wand = el('div', 'menu_button fa-solid fa-wand-magic-sparkles');
+        wand.title = '让 TA 自己起一个（AI 按人设想）';
+        wand.dataset.contact = 'wand';
+        wand.addEventListener('click', async () => {
+            if (wand.classList.contains('disabled')) return;
+            wand.classList.add('disabled');
+            error.textContent = '';
+            const before = nickInput.placeholder;
+            nickInput.placeholder = 'TA 正在想…';
+            try {
+                const picked = await onPickNick();
+                if (picked) nickInput.value = picked;
+                else error.textContent = '没想出来，再点一次或者自己写';
+            } catch (err) {
+                error.textContent = `起网名失败：${String(err?.message ?? err)}`;
+            } finally {
+                nickInput.placeholder = before;
+                wand.classList.remove('disabled');
+            }
+        });
+        nickRow.append(wand);
+    }
+    root.append(field('备注', remarkInput), field('网名', nickRow), error);
+    const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
+        okButton: '保存',
+        cancelButton: '取消',
+        onOpen: () => remarkInput.focus(),
+    });
+    if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
+    return { nick: nickInput.value.trim(), remark: remarkInput.value.trim() };
+}

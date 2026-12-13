@@ -1,6 +1,8 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
 import { parseFeed } from './feed.js';
+import { phoneBook } from './looks.js';
+import { displayName } from './names.js';
 import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
@@ -36,7 +38,7 @@ export function resetFloorState(message, cancelWait) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
+let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onContact() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -217,8 +219,20 @@ export function isGroup(block, lines, userName) {
     return block.members.length > 0 || roster(block, lines, userName).length > 1;
 }
 
+/**
+ * 这块手机上名字显示成什么：通讯录里有备注、网名的显示备注 / 网名，正文里写的还是本名。
+ * 别人的手机上看不到 user 起的备注。
+ */
+function nameShower(block, userName) {
+    const book = phoneBook();
+    const options = { ...book, own: isUserOwner(block.owner, userName) };
+    // 通讯录是空的、user 也没起网名：省掉一层查找
+    if (!book.book.length && !book.myNick) return (name) => name;
+    return (name) => displayName(name, options) || name;
+}
+
 /** 普通文字气泡；消息里的 @某人 单独包一层，点到 user 的再加一个类。 */
-function textBubble(text, names, userName) {
+function textBubble(text, names, userName, show = (name) => name) {
     const bubble = el('div', 'stphone-bubble');
     const parts = splitMentions(text, names, [ME, userName].filter(Boolean));
     if (parts.length === 1 && !parts[0].at) {
@@ -227,7 +241,7 @@ function textBubble(text, names, userName) {
     }
     for (const part of parts) {
         if (!part.at) bubble.append(part.text);
-        else bubble.append(el('span', `stphone-at${part.me ? ' stphone-at--me' : ''}`, part.text));
+        else bubble.append(el('span', `stphone-at${part.me ? ' stphone-at--me' : ''}`, `@${show(part.text.slice(1))}`));
     }
     return bubble;
 }
@@ -253,7 +267,7 @@ function relationText(rel, contact) {
     return `你已添加了${who}，现在可以开始聊天了。`;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null, relation = null }) {
+function buildRows(lines, block, userName, { showNames, lastShown, images, actionable = false, names = [], voices = null, relation = null, show = (name) => name }) {
     const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
@@ -277,7 +291,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
                 mark.title = '没发出去';
                 lastRow.prepend(mark);
             }
-            const text = relationText(rel, block.contact);
+            const text = relationText(rel, show(block.contact));
             // 还不是好友的那一大段提示只留最后一条，前面的只挂感叹号
             if (text === null || (rel.kind === 'notFriend' && index !== lastNotFriend)) continue;
             const note = el('div', 'stphone-note stphone-note--system', text);
@@ -304,12 +318,17 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         const row = el('div', `stphone-row ${mine ? 'stphone-row--me' : 'stphone-row--them'}`);
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
-        if (!mine && showNames) wrap.append(el('div', 'stphone-name', line.sender));
+        if (!mine && showNames) {
+            const label = el('div', 'stphone-name', show(line.sender));
+            // 点名字 @他 的时候要用本名
+            label.dataset.name = line.sender;
+            wrap.append(label);
+        }
         let bubble;
         if (line.image) bubble = imageBubble(line, images ?? {});
         else if (line.card?.kind === 'voice') bubble = voiceBubble(line, { open: voices?.get(index) ?? voiceOpen, index: voices ? index : null });
         else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index, actionable });
-        else bubble = textBubble(line.text, names, userName);
+        else bubble = textBubble(line.text, names, userName, show);
         if (line.time && !line.image) bubble.title = line.time;
         wrap.append(bubble);
         row.append(wrap);
@@ -358,11 +377,12 @@ function paintPanel(root, mesId, message, block) {
     if (!actionable || group) st.relation = null;
     else if (!st.pending || !st.relation) st.relation = relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
     const relation = st.relation;
-    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices, relation });
+    const show = nameShower(block, ctx.name1);
+    const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices, relation, show });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     if (st.pending) {
-        const preview = buildRows(st.preview, block, ctx.name1, { showNames, lastShown: main.lastShown, names });
+        const preview = buildRows(st.preview, block, ctx.name1, { showNames, lastShown: main.lastShown, names, show });
         children.push(preview.frag);
         if (!st.preview.some((l) => l.open)) children.push(typingRow());
     }
@@ -390,7 +410,12 @@ function paintPanel(root, mesId, message, block) {
     root.classList.toggle('stphone--waiting', !!st.waiting && !st.pending);
     // 群聊标题后面带人数（名单里没写 user 的话把 user 也算上）
     const headcount = block.members.length ? `（${block.members.length + (block.members.some((n) => n === ME || n === ctx.name1) ? 0 : 1)}）` : '';
-    root.querySelector('.stphone-title').textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${block.contact || block.app}${headcount}`;
+    const title = root.querySelector('.stphone-title');
+    title.textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${show(block.contact) || block.app}${headcount}`;
+    // 自己手机上的单聊：点标题改备注、看网名
+    const editable = !group && !!block.contact && isUserOwner(block.owner, ctx.name1);
+    title.classList.toggle('stphone-title--tap', editable);
+    title.title = editable ? (show(block.contact) === block.contact ? '点一下改备注、起网名' : `${block.contact}（点一下改备注、网名）`) : '';
     const sendBtn = root.querySelector('.stphone-send');
     if (sendBtn) {
         sendBtn.textContent = st.pending ? '停止' : '发送';
@@ -836,7 +861,10 @@ function paintFeed(root, mesId, message, block) {
     }
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const isMe = (name) => name === ME || name === ctx.name1;
-    const show = (name) => (name === ME ? ctx.name1 || ME : name);
+    const real = (name) => (name === ME ? ctx.name1 || ME : name);
+    // 显示成备注 / 网名；头像还是按本名找
+    const shower = nameShower(block, ctx.name1);
+    const show = (name) => shower(real(name));
     const who = (name) => el('span', 'stphone-post-who', show(name));
     const commentNode = (c, { replyable }) => {
         const row = el('div', 'stphone-post-comment');
@@ -905,7 +933,7 @@ function paintFeed(root, mesId, message, block) {
             err.append(retry);
             main.append(err);
         }
-        item.append(avatarNode(show(post.sender), isMe(post.sender), faces), main);
+        item.append(avatarNode(real(post.sender), isMe(post.sender), faces), main);
         return item;
     });
     if (!posts.length) nodes.push(el('div', 'stphone-note', '还没有动态'));
@@ -969,7 +997,8 @@ function buildFeedPanel(mesId, message, block) {
                 foot.hidden = !target;
                 if (!target) return;
                 const poster = known[target.post].sender;
-                input.placeholder = target.to ? `回复 ${target.to}…` : `评论 ${poster === ME ? '自己的动态' : poster}…`;
+                const show = nameShower(block, ctx.name1);
+                input.placeholder = target.to ? `回复 ${show(target.to)}…` : `评论 ${poster === ME ? '自己的动态' : show(poster)}…`;
             },
             focus() {
                 autosize(input);
@@ -1197,7 +1226,9 @@ function buildPanel(mesId, message, block) {
         if (img) handlers.onZoom(img.getAttribute('src'), img.alt);
         // 群聊里点别人的名字 = @他
         const who = e.target.closest('.stphone-name');
-        if (who && mention && root.classList.contains('stphone--group') && !root.classList.contains('stphone--frozen')) mention(who.textContent);
+        if (who && mention && root.classList.contains('stphone--group') && !root.classList.contains('stphone--frozen')) mention(who.dataset.name || who.textContent);
+        // 单聊里点标题：改备注、起网名（旧楼也能点，改的是通讯录不是正文）
+        if (e.target.closest('.stphone-title--tap')) handlers.onContact(message, block.index);
         // 语音转文字：旧楼也能点，只是展开收起，不改正文
         const voice = e.target.closest('[data-voice-line]');
         if (voice) {

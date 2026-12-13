@@ -3,7 +3,8 @@
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
 import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
-import { activeLooks } from './looks.js';
+import { activeLooks, phoneBook } from './looks.js';
+import { nickRule } from './names.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
@@ -137,6 +138,10 @@ export async function buildMessages(mesId, blockIndex) {
     }
     if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
     if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;
+    // 网名：对方和"我"在这个 app 上叫什么（备注是 user 私下起的，对方不知道，不给）
+    const { book, myNick } = phoneBook();
+    const nicks = nickRule(book, allowedSenders, myNick);
+    if (nicks) system[0] += `\n${ruleNo++}. ${nicks}`;
     // 两个人现在的关系（拉黑 / 删除）：前面楼里做的也算。群聊里没有这回事
     const relation = group ? null : relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex });
     const allowCut = settings.relationEnabled !== false;
@@ -202,6 +207,33 @@ export async function buildMessages(mesId, blockIndex) {
             { role: 'user', content: user.filter(Boolean).join('\n\n') },
         ],
     };
+}
+
+/**
+ * 让模型按人设给一个人起网名。
+ * @param {string} name 本名（可以带别名，用 / 隔开）
+ * @param {string} [app] 在哪个 app 上用
+ */
+export async function buildNickMessages(name, app = '') {
+    const ctx = getContext();
+    const who = splitNames(ctx.substituteParams(String(name ?? '')));
+    if (!who.length) throw new Error('先填上名字');
+    const fields = ctx.getCharacterCardFields?.() ?? {};
+    const card = [fields.description, fields.personality && `性格：${fields.personality}`, fields.scenario && `情境：${fields.scenario}`]
+        .filter(Boolean)
+        .join('\n\n');
+    const source = [
+        section('角色卡', card && `${ctx.name2 ? `角色名：${ctx.name2}\n` : ''}${card}`),
+        section('世界书', await collectWorldInfo(ctx, ctx.chat.length - 1, fields)),
+    ].filter(Boolean).join('\n\n');
+    const where = app && !/^(手机|短信)$/.test(app) ? app : '微信';
+    const system = `你在给一段互动小说里的人物起网名。根据给出的设定，写出「${who.join(' / ')}」自己会在${where}上用的网名（昵称）。
+要像这个人自己起的：符合 TA 的性格、年龄、职业、审美和说话习惯。可以是英文、一个词、一句短话、符号、谐音、外号，也可以和本名毫无关系；话少的人可能只有一个字母或一个句号，长辈可能是"平安是福"这一类，爱玩的人可能很长很怪。一般不直接用本名。设定里已经写了这个人的网名就用设定里的。
+只输出网名本身，不超过 12 个字，不加引号，不解释。`;
+    return [
+        { role: 'system', content: system },
+        { role: 'user', content: `${source ? `${ctx.substituteParams(source)}\n\n` : ''}请写出「${who[0]}」的网名。` },
+    ];
 }
 
 /** 朋友圈里好友来点赞、评论时用的预设。 */

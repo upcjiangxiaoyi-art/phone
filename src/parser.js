@@ -713,7 +713,7 @@ export function stripWrappers(raw) {
  * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
  * - [识图：……] 是模型看了 user 发的图之后写的描述，也不算消息，按顺序收进 seen
  */
-export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null } = {}) {
+export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null } = {}) {
     const me = new Set(meNames.filter(Boolean));
     const rows = stripWrappers(raw).split(/\r?\n/);
     // 流式时最后一行可能还没写完，单独标出来给界面用
@@ -734,6 +734,8 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         if (!parsed) return;
         let line;
         if (parsed.type === 'msg') {
+            // 模型把发送者写成了这个人的网名、备注：换回本名
+            if (aliases?.has(parsed.sender)) parsed.sender = aliases.get(parsed.sender);
             ignoring = me.has(parsed.sender) || (allowed && !allowed.has(parsed.sender));
             if (ignoring) {
                 dropped++;

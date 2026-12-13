@@ -4,16 +4,18 @@
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
-import { activeLooks } from './src/looks.js';
-import { askCompose, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
+import { splitNames } from './src/compose.js';
+import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
+import { bookPrompt, cleanName, findContact, senderAliases, tidyNick } from './src/names.js';
+import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
     cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
-import { buildFeedMessages, buildLookMessages, buildMessages } from './src/prompt.js';
+import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, imageTarget, writeImage } from './src/image-slots.js';
-import { applySkin, getContext, getSettings, mountSettings } from './src/settings.js';
+import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
 const controllers = new Set();
@@ -186,7 +188,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
         const { messages, block, lines, replyAs, allowedSenders, photos: attached, relation, allowCut } = await buildMessages(mesId, blockIndex);
-        const replyOptions = { contact: replyAs, allowedSenders, meNames: [ME, ctx.name1], threadLines: lines };
+        const replyOptions = { contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
             withPhotos = true;
@@ -942,12 +944,66 @@ function rerender(mesId) {
     syncLiveFloor();
 }
 
+// ───────── 通讯录：网名和备注 ─────────
+
+const BOOK_PROMPT_KEY = 'interactive_phone_contacts';
+
+/** 把网名和备注告诉主 AI：一小段话挂在系统提示词后面。通讯录是空的、或者关掉了，就什么都不挂。 */
+function syncBookPrompt() {
+    const ctx = getContext();
+    if (typeof ctx.setExtensionPrompt !== 'function') return;
+    const settings = getSettings();
+    const { book, userName, myNick } = phoneBook();
+    const text = settings.enabled && settings.contactsInject !== false ? bookPrompt(book, { userName, myNick }) : '';
+    ctx.setExtensionPrompt(BOOK_PROMPT_KEY, text, ctx.extensionPromptTypes?.IN_PROMPT ?? 0, 0);
+}
+
+/** 让这个人按人设自己起一个网名。 */
+async function pickNick(name, app = '') {
+    return tidyNick(await generate(await buildNickMessages(name, app), { maxTokens: 300 }));
+}
+
+/** user 点了单聊的标题：改备注、起网名，存进这张卡（群聊存进这个群）的通讯录。 */
+async function onContact(message, blockIndex) {
+    const ctx = getContext();
+    const block = findPhoneBlocks(message.mes)[blockIndex];
+    if (!block?.contact || block.members.length || !isUserOwner(block.owner, ctx.name1)) return;
+    if (lookScope().kind === 'none') return;
+    const chatId = ctx.chatId;
+    const found = findContact(phoneBook().book, block.contact);
+    // 标签里写的可能是网名、备注：认回本名
+    const real = found && !splitNames(found.name).includes(block.contact) ? splitNames(found.name)[0] : block.contact;
+    const picked = await askContact({ name: real, app: block.app, nick: found?.nick ?? '', remark: found?.remark ?? '', onPickNick: () => pickNick(real, block.app) });
+    if (!picked || getContext().chatId !== chatId) return;
+    const scope = lookScope();
+    const list = scopeContacts(scope);
+    const nick = cleanName(picked.nick);
+    const remark = cleanName(picked.remark);
+    const entry = list.find((item) => splitNames(item.name).includes(real));
+    if (entry) Object.assign(entry, { nick, remark });
+    else if (nick || remark) list.push({ name: real, nick, remark });
+    else return;
+    saveScopeContacts(scope, list);
+    await flushLooks();
+    contactsChanged();
+}
+
 function bindEvents() {
     const { eventSource, event_types, eventTypes } = getContext();
     const ev = event_types ?? eventTypes;
 
     eventSource.on(ev.CHAT_CHANGED, () => {
         abortAll();
+        renderAll();
+        syncBookPrompt();
+    });
+    // 换了人设（user 的名字变了）也算：每次主 AI 开写前对一遍
+    if (ev.GENERATION_STARTED) eventSource.on(ev.GENERATION_STARTED, syncBookPrompt);
+    onContactsChange(() => {
+        syncBookPrompt();
+        refreshContactsList();
+        if (!getSettings().enabled) return;
+        restoreAll();
         renderAll();
     });
     eventSource.on(ev.MORE_MESSAGES_LOADED, () => renderAll());
@@ -992,6 +1048,7 @@ async function init() {
         onTyping,
         onReplyNow: replyNow,
         onRelation,
+        onContact,
         onRetry: (message, blockIndex) => {
             cancelWait(blockState(message, blockIndex));
             if (!isFeedBlock(findPhoneBlocks(message.mes)[blockIndex])) return requestReply(message, blockIndex);
@@ -1013,6 +1070,7 @@ async function init() {
                 restoreAll();
                 renderAll();
             }
+            if (key === 'enabled' || key === 'contactsInject') syncBookPrompt();
             if (key === 'enabled') {
                 if (getSettings().enabled) renderAll();
                 else {
@@ -1024,6 +1082,7 @@ async function init() {
         onTest: () => generate([{ role: 'user', content: '这是一次连接测试，请只回复两个字：收到' }]),
         onFetchModels: fetchCustomModels,
         onImportQuickReplies: importQuickReplies,
+        onPickNick: (name) => pickNick(name),
         onExtractLook: async (name) => {
             const raw = await generate(await buildLookMessages(name), { maxTokens: 400 });
             const look = String(raw ?? '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/\s+/g, ' ').trim();
@@ -1047,6 +1106,7 @@ async function init() {
     bindEvents();
     registerCommand();
     renderAll();
+    syncBookPrompt();
 
     try {
         const core = await import('../../../../script.js');
