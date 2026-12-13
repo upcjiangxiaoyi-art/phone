@@ -3,7 +3,7 @@
 
 import { composeImagePrompt, matchLooks, planReferences } from './compose.js';
 import { activeLooks } from './looks.js';
-import { getContext, getSettings } from './settings.js';
+import { DEFAULT_STICKER_STYLE, getContext, getSettings } from './settings.js';
 
 function endpoint(url, path) {
     const base = String(url ?? '').trim().replace(/\/+$/, '').replace(/\/images\/generations$/i, '');
@@ -235,7 +235,7 @@ function atelierTakesReferences(settings) {
  * @param {string} [sender] 发这张图的人
  * @returns {{prompt: string, references: {name: string, set: string, count: number}[]}}
  */
-export function buildImagePrompt(desc, sender = '') {
+export function buildImagePrompt(desc, sender = '', { sticker = false } = {}) {
     const settings = getSettings();
     const ctx = getContext();
     const fill = (text) => ctx.substituteParams(String(text ?? ''));
@@ -244,7 +244,9 @@ export function buildImagePrompt(desc, sender = '') {
     const references = settings.imageSource === 'atelier' && getAtelier() && atelierTakesReferences(settings)
         ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets(), !!getAtelier().supportsReferenceLimits)
         : [];
-    return { prompt: composeImagePrompt(desc, { sender, style: fill(settings.imageStyle), looks, references }), references };
+    // 表情包用表情包自己的画风，不跟着照片的画风走
+    const style = sticker ? settings.stickerStyle?.trim() || DEFAULT_STICKER_STYLE : settings.imageStyle;
+    return { prompt: composeImagePrompt(desc, { sender, style: fill(style), looks, references }), references };
 }
 
 /**
@@ -253,9 +255,10 @@ export function buildImagePrompt(desc, sender = '') {
  * @returns {Promise<{url: string, prompt: string, references: {name: string, count: number}[], via: string}>}
  *   存在酒馆本地的图片地址、实际用的提示词、带了谁的几张参考图、用画笺出图时走的预设（预设名 · 模型 · 尺寸）
  */
-export async function generateImage(desc, { sender = '', signal } = {}) {
+export async function generateImage(desc, { sender = '', sticker = false, signal } = {}) {
     const settings = getSettings();
-    const { prompt, references } = buildImagePrompt(desc, sender);
+    // 表情包不是谁的自拍：不按"发图的人"带长相，描述里点了名字的才带
+    const { prompt, references } = buildImagePrompt(desc, sticker ? '' : sender, { sticker });
     console.debug('[互动手机] 生图提示词：', prompt, references.length ? references : '');
     let url;
     let via = '';

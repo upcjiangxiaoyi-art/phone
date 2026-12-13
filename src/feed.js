@@ -246,7 +246,7 @@ export function parseFeedReply(raw, { meNames = [ME], partial = false, maxCommen
         }
         // 评论里发不了图：模型硬写了图片就只留描述
         const image = parseImage(line.text);
-        const text = sanitizeText(image ? `[图片] ${image.desc}` : line.text);
+        const text = sanitizeText(image ? `${image.sticker ? '[表情]' : '[图片]'} ${image.desc}` : line.text);
         if (!text) return;
         comments.push({ sender: who.sender, to: me.has(who.to) ? ME : who.to, text, ...(last ? { open: true } : {}) });
     });

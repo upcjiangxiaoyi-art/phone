@@ -11,11 +11,14 @@ const ATTR_RE = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'>]
 const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】]\s*([^:：]{1,24}?)\s*[:：]\s*(.*)$/;
 const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 
-const IMAGE_RE = /^[[【]\s*(?:图片|照片|image)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
-const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
+const IMAGE_RE = /^[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
+const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
+
+// 表情包也是一张图，只是记号不同：[表情包：样子]。画出来小一点，生成时用表情包的画风，同样的描述只生成一次
+const STICKER_RE = /^[[【]\s*(?:表情包|表情|sticker)\s*[:：]/i;
 
 // 正文里任意位置的图片记号（不要求独占一条消息），朋友圈的配图用
-const IMAGE_TOKEN_RE = /[[【]\s*(?:图片|照片|image)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?/gi;
+const IMAGE_TOKEN_RE = /[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?/gi;
 
 // 朋友圈这类"动态流"的 app：一条条动态，下面挂着赞和评论，不是一问一答的聊天
 const FEED_STRICT_RE = /朋友圈|moments|qq\s*空间|qzone/i;
@@ -151,22 +154,24 @@ export function findPhoneBlocks(text) {
 
 /**
  * 图片消息写成 [图片：画面描述]，生成后在后面接上地址：[图片：画面描述](/user/images/...)。
- * @returns {{desc: string, url: string} | null}
+ * 表情包写成 [表情包：样子]，多一个 sticker: true。
+ * @returns {{desc: string, url: string, sticker?: true} | null}
  */
 export function parseImage(text) {
-    const m = String(text ?? '').trim().match(IMAGE_RE);
+    const src = String(text ?? '').trim();
+    const m = src.match(IMAGE_RE);
     if (!m || !m[1]) return null;
     let url = m[2] ?? '';
     try {
         url = decodeURI(url);
     } catch { /* 不是合法编码就原样用 */ }
-    return { desc: m[1], url };
+    return STICKER_RE.test(src) ? { desc: m[1], url, sticker: true } : { desc: m[1], url };
 }
 
-export function formatImage(desc, url = '') {
+export function formatImage(desc, url = '', sticker = false) {
     const clean = String(desc ?? '').replace(/[\]】\r\n]+/g, ' ').trim();
     const link = url ? `(${encodeURI(url).replace(/\(/g, '%28').replace(/\)/g, '%29')})` : '';
-    return `[图片：${clean}]${link}`;
+    return `[${sticker ? '表情包' : '图片'}：${clean}]${link}`;
 }
 
 /**
@@ -181,7 +186,9 @@ export function findImages(text) {
         try {
             url = decodeURI(url);
         } catch { /* 不是合法编码就原样用 */ }
-        out.push({ start: m.index, end: m.index + m[0].length, desc: m[1], url });
+        const hit = { start: m.index, end: m.index + m[0].length, desc: m[1], url };
+        if (STICKER_RE.test(m[0])) hit.sticker = true;
+        out.push(hit);
     }
     return out;
 }
@@ -558,14 +565,14 @@ export function setImageUrl(text, blockIndex, desc, url) {
         });
         if (at < 0) continue;
         const line = parseLine(rows[at]);
-        rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
+        rows[at] = formatLine({ ...line, text: formatImage(desc, url, line.image.sticker) });
         return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
     }
     // 不是整条消息的图片（朋友圈的配图单独一行、没有发送者）：直接按记号找
     for (const block of order) {
         if (block.screen) continue;
         const hit = findImages(block.body).find((t) => t.desc === desc && !isLocalImageUrl(t.url));
-        if (hit) return src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url) + src.slice(block.bodyStart + hit.end);
+        if (hit) return src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url, hit.sticker) + src.slice(block.bodyStart + hit.end);
     }
     return null;
 }
@@ -585,10 +592,10 @@ export function setImageDesc(text, blockIndex, url, desc) {
     if (at < 0) {
         // 朋友圈的配图：单独一行，没有发送者
         const hit = findImages(block.body).find((t) => t.url === url);
-        return hit ? src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url) + src.slice(block.bodyStart + hit.end) : null;
+        return hit ? src.slice(0, block.bodyStart + hit.start) + formatImage(desc, url, hit.sticker) + src.slice(block.bodyStart + hit.end) : null;
     }
     const line = parseLine(rows[at]);
-    rows[at] = formatLine({ ...line, text: formatImage(desc, url) });
+    rows[at] = formatLine({ ...line, text: formatImage(desc, url, line.image.sticker) });
     return src.slice(0, block.bodyStart) + rows.join('\n') + src.slice(block.bodyEnd);
 }
 
@@ -781,8 +788,8 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         // 模型发的图片消息只留描述，地址等真的生成出来再补
         const image = parseImage(line.text);
         if (image) {
-            line.text = formatImage(image.desc);
-            line.image = { desc: parseImage(line.text).desc, url: '' };
+            line.text = formatImage(image.desc, '', image.sticker);
+            line.image = parseImage(line.text);
         } else {
             // 对方发的转账 / 红包收没收由 user 决定，模型自己写的"已收款"不算
             const card = parseCard(line.text);

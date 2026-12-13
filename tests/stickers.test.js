@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { findImages, findPhoneBlocks, formatImage, parseImage, parseLines, parseReply, stripImageUrls } from '../src/parser.js';
+import { blockImages, imageTarget, writeImage } from '../src/image-slots.js';
+import { autoPicks, findSticker, findStickerInChat, forgetSticker, recentStickers, rememberSticker, stickerKey } from '../src/stickers.js';
+import { composeImagePrompt } from '../src/compose.js';
+
+const chat = (body) => `<phone app="微信" owner="user" contact="斯长留">\n${body}\n</phone>`;
+const U = (n) => `/user/images/a/s${n}.png`;
+
+test('表情包记号：[表情包：样子]，带不带地址都认；图片记号照旧', () => {
+    assert.deepEqual(parseImage('[表情包：流泪猫猫头，配字“我不活了”]'), { desc: '流泪猫猫头，配字“我不活了”', url: '', sticker: true });
+    assert.deepEqual(parseImage('【表情：比心小熊】(/user/images/a/s1.png)'), { desc: '比心小熊', url: U(1), sticker: true });
+    assert.deepEqual(parseImage('[sticker: thumbs up cat]'), { desc: 'thumbs up cat', url: '', sticker: true });
+    assert.deepEqual(parseImage('[图片：窗台上的橘猫]'), { desc: '窗台上的橘猫', url: '' });
+    assert.equal(parseImage('[表情包：]'), null);
+    assert.equal(formatImage('流泪猫猫头', '', true), '[表情包：流泪猫猫头]');
+    assert.equal(formatImage('流泪猫猫头', U(1), true), '[表情包：流泪猫猫头](/user/images/a/s1.png)');
+    assert.equal(formatImage('橘猫', U(1)), '[图片：橘猫](/user/images/a/s1.png)');
+    assert.deepEqual(findImages('看 [表情包：猫](/user/images/a/s1.png) 和 [图片：狗]').map((t) => [t.desc, !!t.sticker, t.url]), [['猫', true, U(1)], ['狗', false, '']]);
+    assert.equal(stripImageUrls('[21:30] 斯长留：[表情包：猫](/user/images/a/s1.png)'), '[21:30] 斯长留：[表情包：猫]');
+    const [line] = parseLines('[21:30] 斯长留：[表情包：流泪猫猫头]');
+    assert.equal(line.image.sticker, true);
+});
+
+test('回复里的表情包：只留描述，地址等画出来再补；写回地址时还是表情包记号', () => {
+    const { lines } = parseReply('[21:31] 斯长留：[表情包：流泪猫猫头](https://example.com/x.png)\n[21:31] 斯长留：[图片：一杯咖啡](https://example.com/y.png)', { contact: '斯长留' });
+    assert.deepEqual(lines.map((l) => [l.text, l.image]), [
+        ['[表情包：流泪猫猫头]', { desc: '流泪猫猫头', url: '', sticker: true }],
+        ['[图片：一杯咖啡]', { desc: '一杯咖啡', url: '' }],
+    ]);
+    const msg = { swipe_id: 0, mes: chat('[21:30] 斯长留：[表情包：流泪猫猫头]\n[21:31] 我：[表情包：流泪猫猫头]') };
+    assert.deepEqual(blockImages(findPhoneBlocks(msg.mes)[0]).map((i) => [i.sender, !!i.sticker]), [['斯长留', true], ['我', true]]);
+    msg.mes = writeImage(msg, imageTarget(msg, 0, '流泪猫猫头', 1), U(2));
+    assert.match(msg.mes, /斯长留：\[表情包：流泪猫猫头\]\n\[21:31\] 我：\[表情包：流泪猫猫头\]\(\/user\/images\/a\/s2\.png\)/);
+});
+
+test('表情包库：同样的描述只记一张，最近用的在后面，超过上限丢最早的', () => {
+    assert.equal(stickerKey('  流泪  猫猫头\n'), '流泪 猫猫头');
+    let book = rememberSticker(null, '流泪猫猫头', U(1));
+    book = rememberSticker(book, '比心小熊', U(2));
+    book = rememberSticker(book, ' 流泪猫猫头 ', U(3));
+    assert.deepEqual(book, { 比心小熊: U(2), 流泪猫猫头: U(3) });
+    assert.equal(findSticker(book, '流泪猫猫头'), U(3));
+    assert.equal(findSticker(book, '没见过的'), '');
+    assert.equal(findSticker({ 坏的: 'https://example.com/a.png' }, '坏的'), '', '不是本地图片的不算');
+    assert.deepEqual(rememberSticker(book, '外链', 'https://example.com/a.png'), book);
+    assert.deepEqual(Object.keys(rememberSticker(rememberSticker(book, 'c', U(4), 2), 'd', U(5), 2)), ['c', 'd']);
+    assert.deepEqual(forgetSticker(book, '比心小熊'), { 流泪猫猫头: U(3) });
+    assert.deepEqual(recentStickers(book, 1), [{ desc: '流泪猫猫头', url: U(3) }]);
+    assert.deepEqual(recentStickers(book).map((s) => s.desc), ['流泪猫猫头', '比心小熊']);
+});
+
+test('库里没有时，这段聊天里发过的同一个表情包也能复用（从最近的楼找）；照片不算', () => {
+    const floors = [
+        { mes: chat('[20:00] 斯长留：[表情包：流泪猫猫头](/user/images/a/old.png)') },
+        { mes: '没有手机的一楼 [表情包：流泪猫猫头](/user/images/a/no.png)' },
+        { mes: chat('[21:00] 我：[表情包：流泪猫猫头](/user/images/a/new.png)\n[21:01] 斯长留：[图片：比心小熊](/user/images/a/photo.png)\n[21:02] 斯长留：[表情包：比心小熊]') },
+    ];
+    assert.equal(findStickerInChat(floors, '流泪猫猫头'), '/user/images/a/new.png');
+    assert.equal(findStickerInChat(floors, '比心小熊'), '');
+    assert.equal(findStickerInChat(floors, ''), '');
+});
+
+test('自动出图：照片只出第一张；库里有的表情包都贴上，没见过的只画第一个，同一个连发的跟着贴', () => {
+    const img = (desc, sticker = false, url = '') => ({ desc, url, ...(sticker ? { sticker: true } : {}) });
+    const known = (desc) => desc === '库里有';
+    assert.deepEqual(autoPicks([img('照片1'), img('照片2')], known), [0]);
+    assert.deepEqual(autoPicks([img('新的', true), img('照片1'), img('新的', true), img('另一个新的', true), img('库里有', true), img('照片2')], known), [0, 1, 2, 4]);
+    assert.deepEqual(autoPicks([img('有图了', true, U(1)), img('编的外链', false, 'https://example.com/a.png'), img('照片')], known), [2]);
+    assert.deepEqual(autoPicks([img('a'), img('b', true), img('c')], known, { all: true }), [0, 1, 2], '屏幕的配图都出');
+});
+
+test('表情包的提示词用表情包的画风；描述里点了名字的才带长相', () => {
+    const looks = [{ name: '斯长留', look: '黑色碎发', ref: '' }];
+    assert.equal(composeImagePrompt('流泪猫猫头', { sender: '', style: '表情包贴纸：Q版', looks }), '流泪猫猫头\n表情包贴纸：Q版');
+    assert.equal(composeImagePrompt('斯长留比心', { sender: '', style: '表情包贴纸：Q版', looks }), '斯长留比心\n斯长留的长相：黑色碎发\n表情包贴纸：Q版');
+});

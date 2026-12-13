@@ -24,6 +24,12 @@ const OLD_IMAGE_RULES = [
 
 export const DEFAULT_IMAGE_RULE = `6. 对方可以发图片，题材不限：自拍、随手拍的风景、吃的、路上看到的东西、宠物、截图，这个人此刻想给对方看什么都行。那条消息单独一行写成 [HH:MM] 名字：[图片：画面描述] 。画面描述只写镜头里看得到的东西：主体、动作、衣着、表情、场景、光线，不写心理和剧情，不写画风，后面不要加链接。画面里出现的人物直接写名字，自拍就写成“某某的自拍，……”。画面里有人就写清每个人是男是女，写在名字后面，比如“斯长留（男）的自拍”“陆羽（女）靠在窗边”，没名字的写“一个短发男生”这样。一次回复里最多发一张图片，想说的其余内容用文字发；也不用每次都发，像真人聊天那样自然地穿插。`;
 
+/** 表情包的画风：接在表情包描述后面（不用照片的画风）。 */
+export const DEFAULT_STICKER_STYLE = '表情包贴纸：单个主体居中，Q版，线条简洁，表情和动作夸张，纯白背景。描述里写了配字才加字，没写就不要任何文字。';
+
+/** 给回短信模型的表情包规则，跟在发图规则后面（开着「对方可以发表情包」时才有）。 */
+export const STICKER_RULE = '还可以发表情包：那条消息单独一行写成 [HH:MM] 名字：[表情包：样子] ，样子用一句短话写清主体、表情动作，有配字就写上，比如 [表情包：流泪猫猫头，配字“我不活了”] 。表情包不算在“最多一张图片”里，一次回复最多两个，别刷屏。同样的描述就是同一张表情包：线程里出现过的表情包想再发，描述一个字都不要改。';
+
 export const defaults = Object.freeze({
     enabled: true,
     apiMode: 'main', // main | profile | custom
@@ -49,6 +55,9 @@ export const defaults = Object.freeze({
     imageSize: '',
     imageQuality: '',
     imageStyle: '',
+    stickerEnabled: true, // 对方可以发表情包（[表情包：样子]，生图接口画出来；同样的描述只画一次）
+    stickerStyle: DEFAULT_STICKER_STYLE,
+    stickerBook: null, // 表情包库：{ 样子的描述: 图片地址 }，最近用的在后面，最多 200 个
     imageLooks: [], // 所有卡通用的人物 [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]；每张卡自己的人物存在卡里，见 looks.js
     imageLooksByGroup: null, // 群聊自己的人物：{ 群 id: [同上] }
     contactsByGroup: null, // 群聊自己的通讯录：{ 群 id: [{ name: 本名, nick: 网名, remark: 备注 }] }；每张卡的存在卡里
@@ -290,6 +299,16 @@ const HTML = `
         <label>画风（每张图都会接在画面描述后面）
           <textarea class="text_pole textarea_compact" rows="3" data-k="imageStyle" placeholder="比如：2.5D 极致唯美画风，非写实，柔和光影，细腻上色"></textarea>
         </label>
+        <label class="checkbox_label"><input type="checkbox" data-k="stickerEnabled"><span>对方可以发表情包（写成 [表情包：样子]，由生图接口画出来）</span></label>
+        <small>同样的描述只画一次，画好的记在表情包库里，以后谁再发直接用，不再花钱。你自己也能发：面板「＋」里的「表情包」，或者直接在输入框里打 [表情包：样子]。</small>
+        <div data-when="stickerEnabled=true">
+          <label>表情包的画风（接在表情包描述后面，不跟上面的画风）
+            <textarea class="text_pole textarea_compact" rows="2" data-k="stickerStyle"></textarea>
+          </label>
+        </div>
+        <div class="flex-container">
+          <div class="menu_button menu_button_icon" id="stphone_clear_stickers"><i class="fa-solid fa-face-smile"></i><span>清空表情包库（<b id="stphone_sticker_count">0</b> 个）</span></div>
+        </div>
         <div class="stphone-looks">
           <b>人物长相</b>
           <small>画面描述里提到这个人的名字，或者是这个人发的自拍，就自动把长相带给生图接口。名字可以写多个，用 / 隔开。长相只写固定的外貌（脸、发型、体型），衣着表情让模型每次自己写。懒得写可以点魔法棒，让 AI 从当前角色卡里整理。生图来源选了画笺时，每个人还能选一组画笺的参考图来垫，出来的脸更像。</small>
@@ -780,6 +799,27 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         flushLooks();
         renderLooks();
         renderContacts();
+    });
+
+    const stickerCount = () => {
+        root.querySelector('#stphone_sticker_count').textContent = String(Object.keys(settings.stickerBook ?? {}).length);
+    };
+    stickerCount();
+    // 设置面板展开、鼠标移上去时数一下：聊天里新画的表情包随时在加
+    root.querySelector('#stphone_clear_stickers').addEventListener('pointerenter', stickerCount);
+    root.querySelector('#stphone_clear_stickers').addEventListener('click', async () => {
+        const count = Object.keys(settings.stickerBook ?? {}).length;
+        if (!count) {
+            stickerCount();
+            globalThis.toastr?.info?.('表情包库是空的', '互动手机');
+            return;
+        }
+        const ctx = getContext();
+        const ok = await ctx.callGenericPopup(`清空表情包库里的 ${count} 个表情包吗？聊天里已经发出来的不受影响；以后再发同样的描述会重新画。`, ctx.POPUP_TYPE.CONFIRM);
+        if (!ok) return;
+        settings.stickerBook = {};
+        saveSettings();
+        stickerCount();
     });
 
     root.querySelector('#stphone_reset_image_rule').addEventListener('click', () => {

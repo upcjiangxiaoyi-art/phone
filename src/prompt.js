@@ -5,7 +5,7 @@ import { formatComment, parseFeed } from './feed.js';
 import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isLocalImageUrl, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
 import { activeLooks, phoneBook } from './looks.js';
 import { nickRule } from './names.js';
-import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, getContext, getSettings } from './settings.js';
+import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, STICKER_RULE, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
 
@@ -135,6 +135,7 @@ export async function buildMessages(mesId, blockIndex) {
         system[0] += known.length
             ? `\n   这些人的固定长相系统会自动补上，画面描述里不用再写：${known.join('、')}。这些人也要在名字后面写明男女；其他人物请写清男女和外貌。`
             : '\n   画面里有人物时，把男女和外貌都写清楚。';
+        if (settings.stickerEnabled !== false) system[0] += `\n   ${STICKER_RULE}`;
     }
     if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
     if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;

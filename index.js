@@ -10,11 +10,12 @@ import { bookPrompt, cleanName, findContact, senderAliases, storyNick, tidyNick 
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
+    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, imageTarget, locateImage, writeImage } from './src/image-slots.js';
+import { autoPicks, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
@@ -71,6 +72,34 @@ function stillLive(message, swipe) {
     return getContext().chat.at(-1) === message && message.swipe_id === swipe && getSettings().enabled;
 }
 
+/** 表情包库里（或者这段聊天里）有没有同样描述的表情包，有就返回那张图的地址。 */
+function knownSticker(desc, { deep = true } = {}) {
+    return findSticker(getSettings().stickerBook, desc) || (deep ? findStickerInChat(getContext().chat, desc) : '');
+}
+
+/** 正在画的表情包：同一个描述同时要好几张（一楼里连发两个一样的）时只画一次，大家等同一张 */
+const stickerJobs = new Map();
+function drawSticker(desc, signal) {
+    const key = stickerKey(desc);
+    let job = stickerJobs.get(key);
+    if (!job) {
+        job = generateImage(desc, { sticker: true, signal })
+            .then((res) => {
+                keepSticker(desc, res.url);
+                return res;
+            })
+            .finally(() => stickerJobs.delete(key));
+        stickerJobs.set(key, job);
+    }
+    return job;
+}
+
+function keepSticker(desc, url) {
+    const settings = getSettings();
+    settings.stickerBook = rememberSticker(settings.stickerBook, desc, url);
+    getContext().saveSettingsDebounced();
+}
+
 async function requestImage(message, blockIndex, desc, slot) {
     const ref = imageTarget(message, blockIndex, desc, slot);
     if (!ref || !getSettings().enabled || !getSettings().imageEnabled) return;
@@ -82,7 +111,20 @@ async function requestImage(message, blockIndex, desc, slot) {
     refreshPanel(message, blockIndex);
     try {
         const sender = ref.image.sender === ME ? getContext().name1 : ref.image.sender;
-        const { url } = await generateImage(desc, { sender, signal: controller.signal });
+        const sticker = !!ref.image.sticker;
+        // 表情包：同样的描述以前生成过就直接用那张，不再花钱。
+        // 这张本来带着地址（图片文件没了才退回卡片）的，是 user 点了重新生成：不用那张坏的
+        const cached = sticker ? knownSticker(desc) : '';
+        let url = cached && cached !== ref.image.url ? cached : '';
+        if (!url) {
+            if (sticker && cached) {
+                getSettings().stickerBook = forgetSticker(getSettings().stickerBook, desc);
+            }
+            ({ url } = sticker ? await drawSticker(desc, controller.signal) : await generateImage(desc, { sender, signal: controller.signal }));
+        } else if (!findSticker(getSettings().stickerBook, desc)) {
+            // 聊天记录里找到的：顺手记进库里
+            keepSticker(desc, url);
+        }
         if (controller.signal.aborted || !getContext().chat.includes(message)) return;
         // 等图的时候正文多半变过（接着聊了几句、评论了、别的图先好了）：重新找这张图，找得到就写
         const spot = locateImage(message, ref);
@@ -115,7 +157,8 @@ async function requestImage(message, blockIndex, desc, slot) {
     }
 }
 
-// 主 AI 刚写完的一楼里自动出图的上限：聊天和朋友圈每个 <phone> 只出第一张，屏幕（微博、小红书……）的配图都出；
+// 主 AI 刚写完的一楼里自动出图的上限：聊天和朋友圈每个 <phone> 只出第一张照片、第一个没见过的表情包
+// （库里有的表情包直接贴上，不花钱、不占名额），屏幕（微博、小红书……）的配图都出；
 // 一楼最多出几张在设置里调（默认 3），其余的留成卡片，想看再点
 const AUTO_IMAGES_LIMIT = 12;
 const autoTried = new WeakMap();
@@ -136,14 +179,19 @@ function autoImages(mesId) {
     let left = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
     for (const block of findPhoneBlocks(message.mes)) {
         const all = blockImages(block);
-        for (const [slot, image] of (block.screen ? all : all.slice(0, 1)).entries()) {
-            if (left <= 0) break;
-            if (image.url) continue;
+        const known = (desc) => !!knownSticker(desc, { deep: false });
+        const drawn = new Set();
+        for (const slot of autoPicks(all, known, { all: !!block.screen })) {
+            const image = all[slot];
+            // 库里有的、这一楼已经在画的同一个表情包：不花钱，不占名额
+            const free = !!image.sticker && (known(image.desc) || drawn.has(stickerKey(image.desc)));
+            if (image.sticker) drawn.add(stickerKey(image.desc));
+            if (!free && left <= 0) continue;
             // 同一个 swipe 里的同一张图只自动试一次：失败了留给 user 点重试，不反复烧钱
             const key = `${message.swipe_id ?? 0}:${block.index}:${slot}:${image.desc}`;
             if (tried.has(key)) continue;
             tried.add(key);
-            left--;
+            if (!free) left--;
             requestImage(message, block.index, image.desc, slot);
         }
     }
@@ -250,10 +298,13 @@ async function requestReply(message, blockIndex, earlierSave) {
         });
         commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
         written = true;
-        // 一次回复只自动出第一张图；模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
-        const firstPhoto = reply.find(l => l.image);
-        if (getSettings().imageEnabled && firstPhoto) {
-            photos = [{ index: target.index, desc: firstPhoto.image.desc, slot: blockImages(target).length }];
+        // 一次回复只自动出第一张照片、第一个没见过的表情包（库里有的表情包直接贴上）；
+        // 模型不听话多发的留成描述卡片，想看再点，不会一口气花好几张的钱
+        if (getSettings().imageEnabled) {
+            const before = blockImages(target).length;
+            const fresh = reply.filter(l => l.image);
+            photos = autoPicks(fresh.map(l => l.image), (d) => !!knownSticker(d, { deep: false }))
+                .map((i) => ({ index: target.index, desc: fresh[i].image.desc, slot: before + i }));
         }
     } catch (err) {
         if (err?.name !== 'AbortError') {
@@ -359,6 +410,17 @@ function onSend(message, blockIndex, input, { now = false } = {}) {
     // input 是输入框里的字；也可以直接给已经拼好的"我"行（发图片时用）
     const mine = Array.isArray(input) ? input : buildMyLines(input, parseLines(block.body));
     if (!mine.length) return;
+    // "我"写的 [图片：画面描述]、[表情包：样子]：发出去就开始画；库里有的表情包直接带上图
+    const drawing = getSettings().imageEnabled;
+    const firstSlot = blockImages(block).length;
+    const mineImages = [];
+    for (const line of mine) {
+        const image = parseImage(line.text);
+        if (!image) continue;
+        const ready = drawing && image.sticker && !image.url ? knownSticker(image.desc) : '';
+        if (ready) line.text = formatImage(image.desc, ready, true);
+        mineImages.push({ desc: image.desc, todo: drawing && !image.url && !ready });
+    }
     const relation = threadRelation(mesId, block);
     if (relation?.view === 'blocked' || relation?.view === 'deleted') {
         notify('info', relation.view === 'blocked' ? '你把对方拉黑了，先解除拉黑再发' : '你把对方删除了，先重新添加再发');
@@ -368,6 +430,9 @@ function onSend(message, blockIndex, input, { now = false } = {}) {
 
     commit(message, appendLines(message.mes, blockIndex, markUndelivered(mine, relation)));
     blockState(message, blockIndex).error = '';
+    mineImages.forEach((image, i) => {
+        if (image.todo) requestImage(message, blockIndex, image.desc, firstSlot + i);
+    });
     // 被对方拉黑 / 删除了：消息发不过去，对方也就不会回
     if (relation && relation.view !== 'normal') {
         cancelWait(blockState(message, blockIndex));

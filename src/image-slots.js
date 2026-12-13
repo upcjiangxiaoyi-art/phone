@@ -90,9 +90,9 @@ export function writeImage(message, ref, url) {
         if (isFeedBlock(block)) {
             const hit = findImages(rows[image.row])[image.inRow];
             if (!hit || hit.desc !== image.desc) return null;
-            rows[image.row] = rows[image.row].slice(0, hit.start) + formatImage(image.desc, url) + rows[image.row].slice(hit.end);
+            rows[image.row] = rows[image.row].slice(0, hit.start) + formatImage(image.desc, url, image.sticker) + rows[image.row].slice(hit.end);
         } else {
-            rows[image.row] = formatLine({ ...image, text: formatImage(image.desc, url) });
+            rows[image.row] = formatLine({ ...image, text: formatImage(image.desc, url, image.sticker) });
         }
         body = rows.join('\n');
     }

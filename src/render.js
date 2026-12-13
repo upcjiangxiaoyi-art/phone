@@ -3,10 +3,11 @@
 import { parseFeed } from './feed.js';
 import { phoneBook } from './looks.js';
 import { displayName } from './names.js';
-import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
+import { DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
+import { recentStickers } from './stickers.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
 const SLOT_RE = /STPHONESLOT(\d+)Z/;
@@ -77,16 +78,17 @@ function imageBubble(line, images) {
     const { st, pool, canGenerate } = images;
     const slot = images.slot ?? 0;
     images.slot = slot + 1;
-    const { desc, url } = line.image;
-    const box = el('div', 'stphone-bubble stphone-photo');
+    const { desc, url, sticker } = line.image;
+    // 表情包也是一张图：小一点，没有气泡底色
+    const box = el('div', `stphone-bubble stphone-photo${sticker ? ' stphone-sticker' : ''}`);
     const card = () => {
         const state = st?.images.get(slot);
         box.classList.add('stphone-photo--empty');
-        box.replaceChildren(el('div', 'stphone-photo-desc', `🖼 ${desc}`));
+        box.replaceChildren(el('div', 'stphone-photo-desc', `${sticker ? '😀' : '🖼'} ${desc}`));
         let status = '';
-        if (state?.pending) status = '图片生成中…';
+        if (state?.pending) status = sticker ? '表情包生成中…' : '图片生成中…';
         else if (state?.error) status = `生成失败：${state.error}${canGenerate ? '（点这里重试）' : ''}`;
-        else if (canGenerate) status = '点这里生成图片';
+        else if (canGenerate) status = sticker ? '点这里生成表情包' : '点这里生成图片';
         if (status) box.append(el('div', 'stphone-photo-status', status));
         if (state?.pending) box.classList.add('stphone-photo--pending');
         else if (canGenerate) {
@@ -564,12 +566,25 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
         note.type = 'text';
         note.autocomplete = 'off';
         note.placeholder = vision ? '想说的话（可不写）' : '图片里是什么（必填，对方只能靠这句话知道）';
+        // 开着生图：也可以不选图，写一句画面描述，让生图接口画一张
+        const canDraw = !!getSettings().imageEnabled;
+        const draw = el('input', 'stphone-field');
+        draw.type = 'text';
+        draw.autocomplete = 'off';
+        draw.placeholder = '或者不选图：写画面描述，让 AI 画一张';
+        draw.dataset.photoDraw = '1';
+        draw.hidden = !canDraw;
         const error = el('div', 'stphone-tray-error');
         const ok = el('button', 'stphone-tray-ok', '发图片');
         const back = el('button', 'stphone-tray-back', '取消');
         ok.type = 'button';
         back.type = 'button';
         let file = null;
+        // 没开识图时那一格是"图片里是什么"，画出来的图有画面描述了，用不着
+        const layout = () => {
+            draw.hidden = !canDraw || !!file;
+            note.hidden = !vision && !file && canDraw && !!draw.value.trim();
+        };
         let preview = '';
         let busy = false;
         const drop = () => {
@@ -581,6 +596,7 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
             file = picker.files?.[0] ?? null;
             drop();
             error.textContent = '';
+            layout();
             if (!file) {
                 pick.replaceChildren('选一张图片');
                 return;
@@ -593,8 +609,16 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
         });
         const submit = async () => {
             if (busy) return;
+            const scene = canDraw ? draw.value.replace(/[[\]【】]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+            if (!file && scene) {
+                // 画面描述就是这条图片消息；想说的话跟在后面另起一条
+                const words = vision ? note.value.trim() : '';
+                if (send(words ? `${formatImage(scene)}\n${words}` : formatImage(scene))) close();
+                else error.textContent = '对方正在回消息，等一下再发';
+                return;
+            }
             if (!file) {
-                error.textContent = '先选一张图片';
+                error.textContent = canDraw ? '先选一张图片，或者写一句画面描述' : '先选一张图片';
                 return;
             }
             if (!vision && !note.value.trim()) {
@@ -622,10 +646,77 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
             drop();
             menu();
         });
-        note.addEventListener('input', () => {
+        for (const input of [note, draw]) {
+            input.addEventListener('input', () => {
+                error.textContent = '';
+                layout();
+            });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.isComposing) {
+                    e.preventDefault();
+                    submit();
+                }
+            });
+        }
+        const buttons = el('div', 'stphone-tray-buttons');
+        buttons.append(back, ok);
+        const hint = el('div', 'stphone-tray-hint', (vision ? '选的图：对方会真的看到（回短信的模型要能看图）。' : '选的图：没开识图，对方看不到图，只知道你写的这句话。')
+            + (canDraw ? '画的图：对方知道的就是你写的画面描述。' : ''));
+        box.append(el('div', 'stphone-tray-title', '📷 图片'), picker, pick, draw, note, hint, error, buttons);
+        tray.replaceChildren(box);
+    };
+    /** 表情包：点一个发过的直接发；或者写一句样子，让生图接口画（同样的描述只画一次） */
+    const stickerForm = () => {
+        const canDraw = !!getSettings().imageEnabled;
+        const box = el('div', 'stphone-tray-form');
+        const error = el('div', 'stphone-tray-error');
+        const busy = () => {
+            error.textContent = '对方正在回消息，等一下再发';
+        };
+        const recent = recentStickers(getSettings().stickerBook, 12);
+        const grid = el('div', 'stphone-tray-stickers');
+        for (const item of recent) {
+            const pick = el('button', 'stphone-tray-sticker');
+            pick.type = 'button';
+            pick.title = item.desc;
+            pick.dataset.sticker = item.desc;
+            const img = el('img');
+            img.src = item.url;
+            img.alt = item.desc;
+            img.loading = 'lazy';
+            // 图片文件没了的不摆出来
+            img.onerror = () => pick.remove();
+            pick.append(img);
+            pick.addEventListener('click', () => {
+                if (send(formatImage(item.desc, item.url, true))) close();
+                else busy();
+            });
+            grid.append(pick);
+        }
+        const look = el('input', 'stphone-field');
+        look.type = 'text';
+        look.autocomplete = 'off';
+        look.placeholder = '表情包的样子，比如：流泪猫猫头，配字“我不活了”';
+        const ok = el('button', 'stphone-tray-ok', '发表情包');
+        const back = el('button', 'stphone-tray-back', '取消');
+        ok.type = 'button';
+        back.type = 'button';
+        const submit = () => {
+            const desc = look.value.replace(/[[\]【】]/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!desc) {
+                error.textContent = recent.length ? '点上面的一个，或者写一句表情包的样子' : '写一句表情包的样子';
+                look.focus();
+                return;
+            }
+            if (send(formatImage(desc, '', true))) close();
+            else busy();
+        };
+        ok.addEventListener('click', submit);
+        back.addEventListener('click', menu);
+        look.addEventListener('input', () => {
             error.textContent = '';
         });
-        note.addEventListener('keydown', (e) => {
+        look.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.isComposing) {
                 e.preventDefault();
                 submit();
@@ -633,9 +724,12 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
         });
         const buttons = el('div', 'stphone-tray-buttons');
         buttons.append(back, ok);
-        const hint = el('div', 'stphone-tray-hint', vision ? '对方会真的看到这张图（回短信的模型要能看图）' : '没开识图：对方看不到图，只知道你写的这句话');
-        box.append(el('div', 'stphone-tray-title', '📷 图片'), picker, pick, note, hint, error, buttons);
+        const hint = el('div', 'stphone-tray-hint', canDraw ? '画好的会记在表情包库里：同样的描述以后直接用，不再画。' : '没开生图：发出去的是这句描述，不会变成图。');
+        box.append(el('div', 'stphone-tray-title', '😀 表情包'));
+        if (recent.length) box.append(grid);
+        box.append(look, hint, error, buttons);
         tray.replaceChildren(box);
+        if (!recent.length) look.focus();
     };
     const menu = () => {
         const row = el('div', 'stphone-tray-menu');
@@ -643,7 +737,12 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
         photo.type = 'button';
         photo.append(el('span', 'stphone-tray-icon', '📷'), el('span', '', '图片'));
         photo.addEventListener('click', photoForm);
-        row.append(photo);
+        const sticker = el('button', 'stphone-tray-chip');
+        sticker.type = 'button';
+        sticker.dataset.trayKind = 'sticker';
+        sticker.append(el('span', 'stphone-tray-icon', '😀'), el('span', '', '表情包'));
+        sticker.addEventListener('click', stickerForm);
+        row.append(photo, sticker);
         for (const item of COMPOSE) {
             const chip = el('button', 'stphone-tray-chip');
             chip.type = 'button';
@@ -1172,7 +1271,7 @@ function buildPanel(mesId, message, block) {
         askRequest = requestForm;
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
-        plus.title = '图片、语音、定位、转账、红包、音乐、链接';
+        plus.title = '图片、表情包、语音、定位、转账、红包、音乐、链接';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
         // 拉黑 / 删除了对方时，这一条顶替输入栏
