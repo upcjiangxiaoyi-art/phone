@@ -1186,6 +1186,25 @@ img.stphone-zoom {
     }
 }
 
+/* 只处理手机设置里的长表单。保留酒馆自己的滚动容器和抽屉动画，不在滚动途中卸载表单。 */
+@media (pointer: coarse), (max-width: 768px) {
+    .stphone-settings .inline-drawer-content {
+        content-visibility: visible;
+        isolation: isolate;
+    }
+
+    .stphone-settings :is(.stphone-look, .stphone-contact-row) {
+        contain: layout style;
+    }
+
+    /* 外层抽屉已处理背景，避免每个控件再实时模糊一层。保留主题配色、边框和焦点。 */
+    .stphone-settings .inline-drawer-content :is(.text_pole, .menu_button, input[type="checkbox"]) {
+        -webkit-backdrop-filter: none !important;
+        backdrop-filter: none !important;
+        transition-property: color, background-color, border-color !important;
+    }
+}
+
 .stphone-settings h4 {
     margin: 0.8em 0 0.3em;
 }

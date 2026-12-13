@@ -368,6 +368,34 @@ function writeInput(el, value) {
     else el.value = value ?? '';
 }
 
+// 同一次点击可能先后触发 pointerdown 和 focus。选项没变就保留节点和原生选择器状态。
+function syncOptions(select, options, value) {
+    if (select.options.length !== options.length || options.some(([id, label], i) => {
+        const option = select.options[i];
+        return option.value !== String(id) || option.textContent !== label;
+    })) {
+        select.replaceChildren(...options.map(([id, label]) => new Option(label, id)));
+    }
+    if (select.value !== String(value)) select.value = value;
+}
+
+// 手指按下可能只是准备滚动。滑动会取消指针事件，轻点才在抬手时更新；鼠标和键盘照常打开。
+function onPickerOpen(select, refresh) {
+    select.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch') refresh(); });
+    select.addEventListener('pointerup', e => { if (e.pointerType === 'touch') refresh(); });
+    select.addEventListener('focus', refresh);
+}
+
+function referenceOptions(sets, current) {
+    const options = [
+        ['', '垫图：不垫'],
+        ['character', '垫图：跟随当前角色卡（画笺里这张卡用的那组）'],
+        ...sets.map(set => [set.id, `垫图：${set.name || '未命名'}（${set.count} 张）`]),
+    ];
+    if (current && !options.some(([id]) => id === current)) options.push([current, '垫图：这组已经不在画笺里了']);
+    return options;
+}
+
 /**
  * @param {object} hooks
  * @param {(key: string) => void} hooks.onChange 某项设置改了之后
@@ -396,8 +424,12 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
     // 手机单独用画笺的哪个 API 预设。选项是画笺里现有的预设，随时会变，每次都重新读
     const presetPick = root.querySelector('#stphone_atelier_preset');
     const presetHint = root.querySelector('#stphone_atelier_preset_hint');
-    const fillPresets = () => {
-        const { available, presets: known } = getAtelierInfo();
+    const status = root.querySelector('#stphone_atelier_status');
+    const fillPresets = ({ available, version, presets: known }) => {
+        const label = available
+            ? `已连上画笺 ${version}。接口和密钥都用画笺里配好的；图存在酒馆的 /user/images/角色名/ 里，不进画笺的画廊。`
+            : '没找到画笺：请安装并启用画笺 2.18.0 以上的版本，然后刷新页面。';
+        if (status.textContent !== label) status.textContent = label;
         const current = settings.atelierPreset ?? '';
         const now = known.provider === 'novelai' ? 'NovelAI' : known.presets.find((p) => p.id === known.active)?.name;
         const options = [['', `跟随画笺当前用的${now ? `（现在是：${now}）` : '预设'}`]];
@@ -408,46 +440,49 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
         if (current && !options.some(([value]) => value === current)) {
             options.push([current, known.supported ? '这个预设已经不在画笺里了，重新选一个' : '之前选的预设（画笺更新到 2.19.0 以上才能用）']);
         }
-        presetPick.replaceChildren(...options.map(([value, text]) => Object.assign(document.createElement('option'), { value, textContent: text })));
-        presetPick.value = current;
-        presetPick.disabled = !known.supported && !current;
-        presetHint.textContent = !available ? ''
+        syncOptions(presetPick, options, current);
+        const disabled = !known.supported && !current;
+        if (presetPick.disabled !== disabled) presetPick.disabled = disabled;
+        const hint = !available ? ''
             : !known.supported ? '把画笺更新到 2.19.0 以上，就能给手机单独选一个 API 预设。'
             : current ? '手机出图只走这个预设：地址、密钥、模型、尺寸、画质都用它的，垫图也走它。画笺卡片出图用哪个预设不受影响。'
             : '想让手机出图快一点：在画笺里新建一个 API 预设，把尺寸和画质调低，再回这里选它。画笺卡片出图用的预设不受影响。';
+        if (presetHint.textContent !== hint) presetHint.textContent = hint;
     };
-    presetPick.addEventListener('pointerdown', fillPresets);
-    presetPick.addEventListener('focus', fillPresets);
+    const refreshPresets = () => fillPresets(getAtelierInfo());
+    onPickerOpen(presetPick, refreshPresets);
     presetPick.addEventListener('change', () => {
         settings.atelierPreset = presetPick.value;
         saveSettings();
-        fillPresets();
+        refreshPresets();
         onChange?.('atelierPreset');
     });
 
-    // data-when="设置项=值"：只在该设置项等于这个值时显示
-    const syncMode = () => {
-        for (const el of root.querySelectorAll('[data-when]')) {
-            const [key, value] = el.dataset.when.split('=');
-            el.style.display = String(settings[key]) === value ? '' : 'none';
+    // 建立一次显隐依赖。输入文字和数字时不更新其它区域，也不读取画笺。
+    const conditions = new Map();
+    for (const el of root.querySelectorAll('[data-when]')) {
+        const [key, value] = el.dataset.when.split('=');
+        if (!conditions.has(key)) conditions.set(key, []);
+        conditions.get(key).push({ el, value });
+    }
+    const syncMode = key => {
+        for (const { el, value } of conditions.get(key) ?? []) {
+            const display = String(settings[key]) === value ? '' : 'none';
+            if (el.style.display !== display) el.style.display = display;
         }
-        const info = getAtelierInfo();
-        root.querySelector('#stphone_atelier_status').textContent = info.available
-            ? `已连上画笺 ${info.version}。接口和密钥都用画笺里配好的；图存在酒馆的 /user/images/角色名/ 里，不进画笺的画廊。`
-            : '没找到画笺：请安装并启用画笺 2.18.0 以上的版本，然后刷新页面。';
-        fillPresets();
     };
-
     for (const el of root.querySelectorAll('[data-k]')) {
         writeInput(el, settings[el.dataset.k]);
         el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => {
             settings[el.dataset.k] = readInput(el);
             saveSettings();
-            syncMode();
-            onChange?.(el.dataset.k);
+            const key = el.dataset.k;
+            syncMode(key);
+            if ((key === 'imageSource' || key === 'imageEnabled') && settings.imageEnabled) catchUp();
+            onChange?.(key);
         });
     }
-    syncMode();
+    for (const key of conditions.keys()) syncMode(key);
 
     try {
         getContext().ConnectionManagerRequestService.handleDropdown(
@@ -525,7 +560,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
     const cardNote = root.querySelector('.stphone-looks-card-note');
     const addCard = root.querySelector('#stphone_add_look');
     /** 一份人物名单画成一行行可以改的格子。commit：这份名单改了以后怎么存；move：这一行上那个「换个地方放」的按钮。 */
-    const lookRows = (list, commit, move) => list.map((entry) => {
+    const lookRows = (list, commit, move, refs) => list.map((entry) => {
             const row = document.createElement('div');
             row.className = 'stphone-look';
             const name = Object.assign(document.createElement('input'), { className: 'text_pole', type: 'text', placeholder: '名字，如 斯长留/长留', value: entry.name ?? '' });
@@ -586,25 +621,17 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
             head.append(del);
             row.append(head, look);
             // 垫图：画笺在的时候才出现；选的是画笺里的参考图组
-            const info = getAtelierInfo();
-            if (info.available) {
+            if (refs) {
                 const pick = Object.assign(document.createElement('select'), { className: 'text_pole stphone-look-ref', title: '用画笺出图时给这个人垫哪组参考图' });
+                // 每个人先只挂当前选项，避免人数 × 图组数的隐藏节点。打开前再补齐最新列表。
+                const current = entry.ref ?? '';
+                const label = refs.get(current) ?? '垫图：这组已经不在画笺里了';
+                pick.add(new Option(label, current));
                 const fill = () => {
-                    const { sets } = getAtelierInfo();
-                    const current = entry.ref ?? '';
-                    const options = [
-                        ['', '垫图：不垫'],
-                        ['character', '垫图：跟随当前角色卡（画笺里这张卡用的那组）'],
-                        ...sets.map((set) => [set.id, `垫图：${set.name || '未命名'}（${set.count} 张）`]),
-                    ];
-                    if (current && !options.some(([value]) => value === current)) options.push([current, '垫图：这组已经不在画笺里了']);
-                    pick.replaceChildren(...options.map(([value, text]) => Object.assign(document.createElement('option'), { value, textContent: text })));
-                    pick.value = current;
+                    const value = entry.ref ?? '';
+                    syncOptions(pick, referenceOptions(getAtelierInfo().sets, value), value);
                 };
-                fill();
-                // 画笺里的组随时会增删改，点开前重新读一遍
-                pick.addEventListener('pointerdown', fill);
-                pick.addEventListener('focus', fill);
+                onPickerOpen(pick, fill);
                 pick.addEventListener('change', () => {
                     entry.ref = pick.value;
                     commit();
@@ -614,7 +641,10 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
             }
             return row;
     });
-    const renderLooks = () => {
+    let hadAtelier;
+    const renderLooks = (info = getAtelierInfo()) => {
+        hadAtelier = info.available;
+        const refs = info.available ? new Map(referenceOptions(info.sets, '')) : null;
         const scope = lookScope();
         const mine = scopeLooks(scope);
         const saveMine = () => saveScopeLooks(scope, mine);
@@ -636,7 +666,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                 flushLooks();
                 renderLooks();
             },
-        }));
+        }, refs));
         commonList.replaceChildren(...lookRows(common, saveSettings, scope.kind === 'none' ? null : {
             icon: 'fa-address-card',
             title: `只给${here}用（移到「${here}的人物」里）`,
@@ -648,7 +678,7 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                 flushLooks();
                 renderLooks();
             },
-        }));
+        }, refs));
         // 新加的那一行要能接着被改：名单是空的时候 scopeLooks 给的是个临时数组，存一次才算数
         addCard.onclick = () => {
             if (scope.kind === 'none') {
@@ -664,21 +694,17 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
             cardList.lastElementChild?.querySelector(guess ? 'textarea' : 'input')?.focus();
         };
     };
-    renderLooks();
-    // 画笺可能比这个插件晚加载：等它出现后把垫图的下拉框补上
-    let hadAtelier = getAtelierInfo().available;
+    // 画笺可能比手机晚加载。一次刷新共用一份快照，状态没变时保留编辑中的行。
     const catchUp = () => {
-        const has = getAtelierInfo().available;
-        if (has === hadAtelier) return;
-        hadAtelier = has;
-        renderLooks();
-        syncMode();
+        const info = getAtelierInfo();
+        if (hadAtelier !== info.available) renderLooks(info);
+        fillPresets(info);
     };
-    for (const delay of [1500, 5000]) setTimeout(catchUp, delay);
-    root.querySelector('.inline-drawer-toggle')?.addEventListener('click', () => {
-        catchUp();
-        fillPresets();
-    });
+    catchUp();
+    if (!hadAtelier) {
+        for (const delay of [1500, 5000]) setTimeout(() => { if (!hadAtelier) catchUp(); }, delay);
+    }
+    root.querySelector('.inline-drawer-toggle')?.addEventListener('click', catchUp);
     root.querySelector('#stphone_add_common_look').addEventListener('click', () => {
         settings.imageLooks.push({ name: '', look: '', ref: '' });
         saveSettings();
@@ -827,7 +853,9 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
     });
 
     const stickerCount = () => {
-        root.querySelector('#stphone_sticker_count').textContent = String(Object.keys(settings.stickerBook ?? {}).length);
+        const count = root.querySelector('#stphone_sticker_count');
+        const text = String(Object.keys(settings.stickerBook ?? {}).length);
+        if (count.textContent !== text) count.textContent = text;
     };
     stickerCount();
     // 设置面板展开、鼠标移上去时数一下：聊天里新画的表情包随时在加
