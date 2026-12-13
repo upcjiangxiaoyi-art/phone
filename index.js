@@ -14,7 +14,7 @@ import {
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
-import { blockImages, imageTarget, writeImage } from './src/image-slots.js';
+import { blockImages, imageTarget, locateImage, writeImage } from './src/image-slots.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
@@ -84,16 +84,30 @@ async function requestImage(message, blockIndex, desc, slot) {
         const sender = ref.image.sender === ME ? getContext().name1 : ref.image.sender;
         const { url } = await generateImage(desc, { sender, signal: controller.signal });
         if (controller.signal.aborted || !getContext().chat.includes(message)) return;
-        const next = writeImage(message, ref, url);
-        if (next === null) throw new Error('原来的图片位置或分支已改变，未写入');
-        commit(message, next);
+        // 等图的时候正文多半变过（接着聊了几句、评论了、别的图先好了）：重新找这张图，找得到就写
+        const spot = locateImage(message, ref);
+        const next = spot.reason ? null : writeImage(message, ref, url);
+        if (next === null && spot.reason !== 'filled') {
+            console.warn(LOG, '图生成好了但写不回去', { reason: spot.reason ?? 'write', ref, swipe: message.swipe_id, blocks: findPhoneBlocks(message.mes).map((b) => ({ app: b.app, owner: b.owner, contact: b.contact, images: blockImages(b) })) });
+            throw new Error(spot.reason === 'branch' ? '这一楼已经换成另一条回复了（重 roll 或滑走了），这张图没放进去'
+                : '正文里找不到这张图的描述了（被编辑或删掉了），这张图没放进去');
+        }
+        // 已经有图了（比如同一张点了两次）：不重复写，也不算失败
+        if (next !== null) commit(message, next);
         st.images.delete(ref.at);
         refreshPanel(message, blockIndex);
         await saveChanges(message);
     } catch (err) {
         if (controller.signal.aborted) return;
-        st.images.set(ref.at, { pending: false, error: String(err?.message ?? err) });
+        const text = String(err?.message ?? err);
         console.error(LOG, '生图失败', err);
+        // 报错挂在那张图的卡片上；那个位置已经不是这张图了（正文被改过），就弹一句提示，免得挂到别的图上
+        const there = blockImages(findPhoneBlocks(message.mes)[blockIndex])[ref.at];
+        if (there?.desc === desc) st.images.set(ref.at, { pending: false, error: text });
+        else {
+            st.images.delete(ref.at);
+            notify('warning', `「${desc}」${text}`);
+        }
         refreshPanel(message, blockIndex);
     } finally {
         controllers.delete(controller);

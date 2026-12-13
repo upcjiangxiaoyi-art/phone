@@ -49,11 +49,12 @@ function pullImages(text) {
 /**
  * @returns {{posts: {
  *   index: number, time: string, sender: string, text: string,
- *   images: {desc: string, url: string}[], location: string,
+ *   images: {desc: string, url: string}[], imageRows: number[], location: string,
  *   likes: string[], comments: {sender: string, to: string, text: string, row: number}[],
  *   row: number, headEnd: number, likeRows: number[], end: number
  * }[]}}
  *   row / headEnd / end 是在 body.split('\n') 里的行号：动态那一行、正文和配图的最后一行、整条动态的最后一行
+ *   imageRows 和 images 一一对应：每张配图写在第几行
  */
 export function parseFeed(body) {
     const rows = String(body ?? '').split('\n');
@@ -81,6 +82,7 @@ export function parseFeed(body) {
         if (image) {
             if (!post) return;
             post.images.push(image);
+            post.imageRows.push(i);
             if (!social()) post.headEnd = i;
             post.end = i;
             return;
@@ -108,7 +110,7 @@ export function parseFeed(body) {
             const head = pullImages(line.text);
             post = {
                 index: posts.length, time: line.time, sender: who.sender, text: head.text,
-                images: head.images, location: '', likes: [], comments: [],
+                images: head.images, imageRows: head.images.map(() => i), location: '', likes: [], comments: [],
                 row: i, headEnd: i, likeRows: [], end: i,
             };
             posts.push(post);
@@ -120,6 +122,7 @@ export function parseFeed(body) {
             const more = pullImages(line.text);
             post.text = [post.text, more.text].filter(Boolean).join('\n');
             post.images.push(...more.images);
+            post.imageRows.push(...more.images.map(() => i));
             post.headEnd = i;
         } else if (post.comments.length) {
             post.comments.at(-1).text += ` ${line.text}`;
