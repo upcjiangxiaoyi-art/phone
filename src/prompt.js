@@ -1,6 +1,6 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
-import { rememberThread, threadKey, trimThread } from './threads.js';
+import { groupDirectory, rememberThread, sameThread, threadKey, trimThread } from './threads.js';
 import { photoPlan } from './image-slots.js';
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
@@ -43,12 +43,11 @@ function visibleStory(src, target, userName, current = false, onMatch = null) {
         if (!isUserOwner(b.owner, userName)) return '';
         if (current && b.index === target.index) return isFeedBlock(b)
             ? '（{{user}} 在这时拿起手机刷' + b.app + '，看到的内容见下方）'
-            : '（{{user}} 在这时拿起手机，用' + b.app + '和' + (b.contact || '对方') + '聊天，内容见下方线程）';
+            : '（{{user}} 在这时拿起手机，用' + b.app + '和' + (target.contact || '对方') + '聊天，内容见下方线程）';
         if (isFeedBlock(target) || isFeedBlock(b) || !b.contact || b.app !== target.app) return '';
         const lines = deliveredLines(parseLines(b.body));
         const other = participants(b, lines, userName);
-        const same = other.group === target.group && b.contact === target.contact
-            && (!other.group || threadKey({ ...b, members: other.members }) === threadKey(target));
+        const same = sameThread({ ...b, group: other.group, members: other.members }, target);
         if (same && lines.length) onMatch?.();
         const shared = !target.group && other.group && other.members.includes(target.contact);
         if (!same && !shared) return '';
@@ -73,7 +72,7 @@ function scanText(message, target, userName, scope) {
 async function collectWorldInfo(ctx, upto, fields, target) {
     if (typeof ctx.getWorldInfoPrompt !== 'function') return '';
     try {
-        const scope = JSON.stringify([ctx.name1, target?.app, target?.contact, target?.group, target?.members, target && isFeedBlock(target)]);
+        const scope = JSON.stringify([ctx.name1, target?.app, target?.contact, target?.group, target?.members, target?.aliases && [...target.aliases], target && isFeedBlock(target)]);
         const scan = [];
         for (let i = Math.min(upto, ctx.chat.length - 1); i >= 0; i--) {
             const message = ctx.chat[i];
@@ -114,10 +113,10 @@ function recentStory(ctx, mesId, block, count, memory = false) {
 }
 
 /** 群聊的规则：谁来说话、@ 是什么意思。 */
-export function groupRule(contact, members) {
-    const list = members.length ? `群成员有：${members.join('、')}，还有"我"。` : '';
-    return `这是群聊「${contact}」。${list}发送者写发言成员自己的名字，不要写群名；每次只让此刻真的会开口的 1～3 个成员说话，不必人人发言，可接话、抬杠。发完后悔可紧接着写 名字：[撤回]，仅限本人本轮上一句，款项除外。
-   消息里的 @名字 是点名：被"我"@到的成员要出来回应，"我"@所有人 时可以多几个人回；成员想点名谁，就在消息里写 @那个人的名字，点名"我"写 @{{user}}。`;
+export function groupRule(contact, members, allowRename = false) {
+    const list = members.length ? `成员：${members.join('、')}和"我"。` : '';
+    const rename = allowRename ? '确有缘由才改群名，单独写一行 姓名：[改群名：新名字]，限24字，每轮至多一次。' : '';
+    return `群聊「${contact}」。${list}仅此刻会开口的1～3人发言，用本人姓名，不写群名。可接话、抬杠。"我"@谁谁回应，@所有人可多人回。点名写@姓名，点"我"写@{{user}}。后悔可紧接着写 姓名：[撤回]，仅限本人本轮上一句，款项除外。${rename}`;
 }
 
 /**
@@ -136,17 +135,20 @@ export async function buildMessages(mesId, blockIndex) {
     if (!block) throw new Error('找不到这段手机对话，可能正文被改过了');
     const allLines = parseLines(block.body);
     const lines = deliveredLines(allLines);
-    const contact = block.contact || '对方';
+    const { group, members: roster, speakers } = participants(block, lines, ctx.name1);
+    const ownGroup = group && block.contact && roster.length && isUserOwner(block.owner, ctx.name1);
+    const info = ownGroup ? groupDirectory(ctx, mesId).get(threadKey({ ...block, members: roster })) : null;
+    const contact = info?.name || block.contact || '对方';
+    const allowRename = !!info && settings.groupRename !== false;
 
     const fill = (text) => ctx.substituteParams(
-        String(text ?? '').replaceAll('{{app}}', block.app).replaceAll('{{contact}}', contact),
+        String(text ?? '').replaceAll('{{app}}', block.app).replaceAll('{{contact}}', () => contact),
     );
     const fields = ctx.getCharacterCardFields?.() ?? {};
 
     // 群聊：标签里给了成员名单，或者线程里已经有两个以上的人说过话
-    const { group, members: roster, speakers } = participants(block, lines, ctx.name1);
     const allowedSenders = group ? roster : [contact];
-    const view = { ...block, group, members: roster };
+    const view = { ...block, group, members: roster, aliases: info?.aliases, contact: info?.name ?? block.contact };
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
     let ruleNo = 6;
@@ -161,7 +163,7 @@ export async function buildMessages(mesId, blockIndex) {
         if (settings.stickerEnabled !== false) system[0] += `\n   ${STICKER_RULE}`;
     }
     if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
-    if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;
+    if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster, allowRename))}`;
     // 网名：对方和"我"在这个 app 上叫什么（备注是 user 私下起的，对方不知道，不给）
     const { book, myNick } = phoneBook();
     // 单聊里对方可以在剧情里自己起、自己改网名（设置里能关）
@@ -230,6 +232,7 @@ export async function buildMessages(mesId, blockIndex) {
         lines,
         relation,
         allowCut,
+        allowRename,
         nickFor,
         // 群名不是人：没写名字的行算最近说话的那个成员
         allowedSenders,

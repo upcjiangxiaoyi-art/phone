@@ -1,7 +1,7 @@
 // user 主动发消息用到的界面：发消息的小弹窗，和一键装快捷回复。
 
 import { readThread, threadRefs } from './threads.js';
-import { composeCard, formatImage } from './parser.js';
+import { composeCard, formatImage, groupName } from './parser.js';
 import { recentStickers } from './stickers.js';
 import { getContext, getSettings, saveSettings } from './settings.js';
 
@@ -132,7 +132,7 @@ function historyDrawer(ctx, manage, pick, jump) {
         const hidden = new Set(manage.hidden());
         const threads = new Map();
         for (const ref of threadRefs(ctx)) {
-            if (hidden.has(ref.contact)) continue;
+            if (hidden.has(ref.contact) || (ref.aliases && [...ref.aliases].some(alias => hidden.has(alias)))) continue;
             if (!threads.has(ref.key)) threads.set(ref.key, { ...ref, refs: [] });
             threads.get(ref.key).refs.push(ref);
         }
@@ -160,7 +160,8 @@ function historyDrawer(ctx, manage, pick, jump) {
                 list.append(actions);
                 if (opened.members.length) list.append(el('small', '', opened.members.join('、')));
             }
-            const byName = opened && matches(label(opened));
+            const byTitle = c => matches(label(c)) || [...(c.aliases ?? [])].some(matches);
+            const byName = opened && byTitle(opened);
             function* results() {
                 if (opened) {
                     for (const ref of opened.refs) {
@@ -172,7 +173,7 @@ function historyDrawer(ctx, manage, pick, jump) {
                     return;
                 }
                 for (const item of items) {
-                    if (matches(label(item))) yield { item, text: readThread(ctx, item).at(-1) ?? '' };
+                    if (byTitle(item)) yield { item, text: readThread(ctx, item).at(-1) ?? '' };
                     else for (const ref of item.refs) {
                         const text = readThread(ctx, ref).findLast(matches);
                         if (text) { yield { item, text }; break; }
@@ -424,18 +425,24 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     replySelect.value = replyMode(reply) || 'phone';
 
     // app 和群成员跟着"发给谁"走：换了人就换成那个人的；user 自己改过的格子不碰
-    const auto = { app: appInput.value, members: membersInput.value };
+    const auto = { app: appInput.value, members: membersInput.value, roster: members };
     const follow = () => {
         const name = toInput.value.trim();
+        const named = c => c.contact === name || c.aliases?.has(name);
         const known = contacts.find(c => c.contact === name && c.app === appInput.value.trim())
-            ?? (appInput.value === auto.app ? contacts.find(c => c.contact === name) : null);
+            ?? contacts.find(c => named(c) && c.app === appInput.value.trim())
+            ?? (appInput.value === auto.app ? contacts.find(named) : null);
         if (appInput.value === auto.app) appInput.value = auto.app = known?.app || getSettings().composeApp || '微信';
-        if (membersInput.value === auto.members) membersInput.value = auto.members = (known?.members ?? []).join('、');
+        if (membersInput.value === auto.members) {
+            auto.roster = known?.members ?? [];
+            membersInput.value = auto.members = auto.roster.join('、');
+        }
     };
     const pick = (c) => {
         toInput.value = c.contact;
         appInput.value = auto.app = c.app || getSettings().composeApp || '微信';
-        membersInput.value = auto.members = (c.members ?? []).join('、');
+        auto.roster = c.members ?? [];
+        membersInput.value = auto.members = auto.roster.join('、');
         body().focus();
     };
     const chips = el('div', 'stphone-compose-chips');
@@ -455,6 +462,9 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
             chip.type = 'button';
             chip.dataset.name = c.contact;
             if (c.app && shown.some(other => other.contact === c.contact && other.app !== c.app)) chip.textContent += ' · ' + c.app;
+            if (c.members?.length && shown.some(other => other !== c && other.contact === c.contact && other.app === c.app)) {
+                chip.textContent += ' · ' + c.members.join('、');
+            }
             chip.classList.toggle('stphone-compose-chip--hidden', !!c.hidden);
             chip.classList.toggle('stphone-compose-chip--edit', managing);
             chip.addEventListener('click', () => (managing ? tidy(c) : pick(c)));
@@ -535,7 +545,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         hide.type = 'button';
         hide.dataset.tidy = c.hidden ? 'show' : 'hide';
         hide.title = c.hidden ? '' : '只是不在这排名字里显示，聊天记录不动';
-        hide.addEventListener('click', () => act(() => manage.hide(c.contact, !c.hidden)));
+        hide.addEventListener('click', () => act(() => manage.hide(c.hiddenAs || c.contact, !c.hidden)));
         const back = el('button', 'menu_button stphone-compose-pick', '算了');
         back.type = 'button';
         back.addEventListener('click', () => { manageBox.hidden = true; });
@@ -633,7 +643,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         return {
             to: toInput.value.trim(),
             app: appInput.value.trim(),
-            members: membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
+            members: membersInput.value === auto.members ? auto.roster : membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
             text: made.text,
             file: made.file ?? null,
             photoNote: made.photoNote ?? '',
@@ -915,4 +925,31 @@ export async function askContact({ name, app = '', nick = '', remark = '', onPic
     });
     if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
     return { nick: nickInput.value.trim(), remark: remarkInput.value.trim() };
+}
+
+/** 群名是整个群看到的名字，确认后在原对话里留一条系统提示。 */
+export async function askGroupName(group) {
+    const ctx = getContext();
+    const root = el('div', 'stphone-compose stphone-contact-card');
+    const input = el('input', 'text_pole');
+    input.type = 'text';
+    input.dataset.contact = 'group';
+    input.value = group.name;
+    const error = el('div', 'stphone-compose-error');
+    error.setAttribute('role', 'alert');
+    const valid = () => {
+        const name = groupName(input.value);
+        error.textContent = !name ? '写一个 1～24 字的群名，请避开引号、括号分隔符和标签'
+            : group.conflict(name) ? '已有相同成员的群用过这个名字，请换一个' : '';
+        return !error.textContent;
+    };
+    input.addEventListener('input', () => { error.textContent = ''; });
+    root.append(el('h3', '', '修改群名'), field('群聊名称', input),
+        el('small', '', '群里所有人都能看到这次改名。最多 24 个字。'), error);
+    const answer = await ctx.callGenericPopup(root, ctx.POPUP_TYPE.CONFIRM, '', {
+        okButton: '确定', cancelButton: '取消',
+        onOpen: () => { input.focus(); input.select(); },
+        onClosing: popup => popup.result !== ctx.POPUP_RESULT.AFFIRMATIVE || valid(),
+    });
+    return answer === ctx.POPUP_RESULT.AFFIRMATIVE && valid() ? groupName(input.value) : '';
 }

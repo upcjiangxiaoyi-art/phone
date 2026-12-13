@@ -1,10 +1,11 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
 import { matchDrafts, panelKey } from './runtime.js';
+import { groupAt } from './threads.js';
 import { parseFeed } from './feed.js';
 import { phoneBook } from './looks.js';
 import { displayName } from './names.js';
-import { canRecall, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
+import { canRecall, groupChanges, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
@@ -486,7 +487,7 @@ function paintHistory(root, body, lines, block, user, options) {
             const line = lines[i];
             const old = prev.lines[i];
             if (!old) {
-                if (line.type !== 'msg') append = false;
+                if (line.type !== 'msg' && parseRelation(line.text)) append = false;
                 continue;
             }
             if (line.type !== old.type || line.time !== old.time || line.sender !== old.sender || !!line.image !== !!old.image) {
@@ -592,11 +593,20 @@ function paintPanel(root, mesId, message, block) {
     // 群聊标题后面带人数（名单里没写 user 的话把 user 也算上）
     const headcount = block.members.length ? `（${block.members.length + (block.members.some((n) => n === ME || n === ctx.name1) ? 0 : 1)}）` : '';
     const title = root.querySelector('.stphone-title');
-    title.textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${show(block.contact) || block.app}${headcount}`;
-    // 自己手机上的单聊：点标题改备注、看网名
-    const editable = !group && !!block.contact && isUserOwner(block.owner, ctx.name1);
+    // 群名不用个人备注。旧楼保留当时的名字，最新楼也能认回标签里写的旧名。
+    const own = isUserOwner(block.owner, ctx.name1);
+    const groupTitle = group && own && !st.pending
+        ? (actionable ? groupAt(ctx, block.index)?.name : groupChanges(lines, names).at(-1)) : '';
+    const display = group ? groupTitle || block.contact : show(block.contact);
+    title.textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${display || block.app}${headcount}`;
+    const editable = !!block.contact && own && (!group || (actionable && !st.pending && !!groupTitle));
     title.classList.toggle('stphone-title--tap', editable);
-    title.title = editable ? (show(block.contact) === block.contact ? '点一下改备注、起网名' : `${block.contact}（点一下改备注、网名）`) : '';
+    title.title = !editable ? '' : group ? '点一下修改群名'
+        : display === block.contact ? '点一下改备注、起网名' : `${block.contact}（点一下改备注、网名）`;
+    if (group && groupTitle && actionable) {
+        const input = root.querySelector('.stphone-input-host')?.shadowRoot?.querySelector('textarea');
+        input?.setAttribute('aria-label', '发消息给' + groupTitle);
+    }
     const sendBtn = root.querySelector('.stphone-send');
     if (sendBtn) {
         sendBtn.textContent = st.pending ? '停止' : '发送';
@@ -1583,7 +1593,7 @@ function buildPanel(mesId, message, block) {
         // 群聊里点别人的名字 = @他
         const who = e.target.closest('.stphone-name');
         if (who && mention && root.classList.contains('stphone--group') && !root.classList.contains('stphone--frozen')) mention(who.dataset.name || who.textContent);
-        // 单聊里点标题：改备注、起网名（旧楼也能点，改的是通讯录不是正文）
+        // 单聊改备注，最新一楼的群聊改群名。
         if (e.target.closest('.stphone-title--tap')) handlers.onContact(message, block.index);
         // 语音转文字：旧楼也能点，只是展开收起，不改正文
         const voice = e.target.closest('[data-voice-line]');
@@ -1721,6 +1731,11 @@ export function restoreAll() {
 function freezePanel(root) {
     painted.delete(root);
     previews.delete(root);
+    if (root.classList.contains('stphone--group')) {
+        const title = root.querySelector('.stphone-title');
+        title?.classList.remove('stphone-title--tap');
+        if (title) title.title = '';
+    }
     root.querySelector('.stphone-actions')?.remove();
     root.classList.add('stphone--frozen');
     root.querySelector('.stphone-foot')?.remove();

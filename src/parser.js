@@ -313,7 +313,7 @@ export function systemText(text) {
  */
 export function parseRelation(text) {
     const raw = systemText(text);
-    if (raw === null) return null;
+    if (raw === null || /^.+?将群名改为「[^「」]+」$/.test(raw)) return null;
     // 验证留言里的「请通过」「别拒收」不构成系统操作。
     const cut = raw.search(/[:：]/);
     const s = cut < 0 ? raw : raw.slice(0, cut);
@@ -383,6 +383,31 @@ export function participants(block, lines, userName) {
     return { group, speakers, members: group ? (declared.length ? declared : speakers) : [] };
 }
 
+// 群名会同时出现在标签和系统提示里。不接受分隔符、宏和控制符，避免破坏正文格式。
+export function groupName(value) {
+    const name = String(value ?? '').trim();
+    if (!name || [...name].length > 24 || /[\u0000-\u001f\u007f<>"“”\[\]【】「」{}]/.test(name)) return '';
+    return name;
+}
+
+export function renameNote(actor, name) {
+    const title = groupName(name);
+    if (!actor || !title || /[<>\[\]【】「」{}\r\n]/.test(actor)) return '';
+    return `[系统：${actor}将群名改为「${title}」]`;
+}
+
+export function groupChanges(lines, members) {
+    const names = [];
+    for (const line of lines) {
+        if (line.type !== 'note') continue;
+        const hit = systemText(line.text)?.match(/^(.+?)将群名改为「([^「」]+)」$/);
+        if (!hit || (hit[1] !== ME && !members.includes(hit[1]))) continue;
+        const name = groupName(hit[2]);
+        if (name) names.push(name);
+    }
+    return names;
+}
+
 // 只缓存每楼解析结果。按当前 chat 的顺序读取，所以删楼、编辑、切卡、切 swipe 都不用维护另一份存档。
 const floorCache = new WeakMap();
 const emptyFloor = { entries: [], cast: [] };
@@ -404,10 +429,12 @@ export function floorSummary(message, userName) {
             const own = isUserOwner(block.owner, userName);
             const lines = own ? parseLines(block.body) : [];
             const { group, members, speakers } = participants(block, lines, userName);
-            summary.cast.push({ contact, app, declared, speakers });
+            summary.cast.push({ contact, app, declared: declared || group, speakers });
             if (!own) continue;
             const events = group ? [] : lines.filter(l => l.type === 'note' && parseRelation(l.text));
-            summary.entries.push({ contact, app, index, group, members, events });
+            const entry = { contact, app, index, group, members, events };
+            if (group && block.body.includes('将群名改为')) entry.renames = groupChanges(lines, members);
+            summary.entries.push(entry);
         }
     }
     floorCache.set(message, summary);
@@ -766,7 +793,7 @@ const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
  * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
  * - [识图：……] 是模型看了 user 发的图之后写的描述，也不算消息，按顺序收进 seen
  */
-export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null } = {}) {
+export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null, allowRename = false } = {}) {
     const me = new Set(meNames.filter(Boolean));
     const rows = stripWrappers(raw).split(/\r?\n/);
     // 流式时最后一行可能还没写完，单独标出来给界面用
@@ -780,6 +807,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     let clock = base;
     // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
     let speaker = contact || '对方';
+    let rename = null;
     let nick = '';
     const allowed = allowedSenders && new Set(allowedSenders);
     let ignoring = false;
@@ -789,6 +817,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         let line;
         if (parsed.type === 'msg') {
             // 模型把发送者写成了这个人的网名、备注：换回本名
+            if (me.has(parsed.sender)) { ignoring = true; dropped++; return; }
             if (aliases?.has(parsed.sender)) parsed.sender = aliases.get(parsed.sender);
             ignoring = me.has(parsed.sender) || (allowed && !allowed.has(parsed.sender));
             if (ignoring) {
@@ -804,6 +833,17 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             line = { type: 'msg', time: '', sender: speaker, text: sanitizeText(parsed.text) };
         }
         if (!line.text) return;
+        // 必须由有署名的本群成员明确发起。流式预览、引用、私聊均不执行。
+        if (partial && tailOpen && i === rows.length - 1 && /^[[【]\s*改(?:群名?)?$/.test(line.text)) return;
+        if (/^[[【]\s*改群名\s*[:：]/.test(line.text)) {
+            const match = line.text.match(/^[[【]\s*改群名\s*[:：]([^\]】]+)[\]】]$/);
+            const name = match && groupName(match[1]);
+            if (allowRename && !partial && !rename && parsed.type === 'msg' && allowed?.has(line.sender)
+                && out.length < maxLines && name && renameNote(line.sender, name)) {
+                rename = { actor: line.sender, name, at: out.length };
+            }
+            return;
+        }
         // 对方只可撤回自己本次输出中的上一句，不能操作旧记录、别人或款项。
         if (line.text === '[撤回]') {
             const previous = out.at(-1);
@@ -858,7 +898,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         line.open = tailOpen && i === rows.length - 1;
         out.push(line);
     });
-    return { lines: out.slice(0, maxLines), dropped, actions, seen, relations, nick };
+    return { lines: out.slice(0, maxLines), dropped, actions, seen, relations, nick, rename };
 }
 
 export function isUserOwner(owner, userName) {
@@ -912,7 +952,7 @@ const LINE_HEAD_RE = /^\s*(?:[[【][^\]】]*[\]】])?\s*/;
  * @param {(name: string) => string} real 这个名字的本名；不认识就原样返回
  * @returns {string} 新的正文；没有要改的就是原来那一份
  */
-export function canonContacts(text, real) {
+export function canonContacts(text, real, userName = '') {
     const src = String(text ?? '');
     if (!mayHaveBlocks(src)) return src;
     let out = '';
@@ -922,6 +962,7 @@ export function canonContacts(text, real) {
         const alias = block.contact;
         const name = attrValue(real(alias));
         if (!name || name === alias) continue;
+        if (participants(block, parseLines(block.body), userName).group) continue;
         const open = src.slice(block.start, block.bodyStart).replace(CONTACT_ATTR_RE, (m, head) => `${head}"${name}"`);
         const body = block.body.split('\n').map((line) => {
             const parsed = parseLine(line);

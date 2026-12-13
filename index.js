@@ -7,14 +7,14 @@ import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeed
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
 import { addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
-import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
+import { askCompose, askContact, askGroupName, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
-    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
+    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, renameNote,
     floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, recallMine, sanitizeText, setCardState, participants, settleMine, settleRelationReply, splitMembers, stripImageUrls, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { aliasUndo } from './src/undo.js';
-import { threadKey } from './src/threads.js';
+import { groupAt, groupDirectory, threadKey, threadRefs } from './src/threads.js';
 import { panelKey, saveQueue } from './src/runtime.js';
 import { reconcileFloor, blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, finishPhotos, imageTarget, locateImage, writeImage } from './src/image-slots.js';
@@ -370,9 +370,9 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, nickFor } = await buildMessages(mesId, blockIndex);
+        const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, allowRename, nickFor } = await buildMessages(mesId, blockIndex);
         if (!current()) return;
-        const replyOptions = { contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
+        const replyOptions = { allowRename, contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
             withPhotos = true;
@@ -400,11 +400,20 @@ async function requestReply(message, blockIndex, earlierSave) {
         const { dropped, actions, seen } = parsed;
         // 拉黑 / 删除着的时候，对方的消息不一定到得了；对方自己也可能拉黑、删除、发好友申请
         const { entries, quiet } = settleRelationReply(relation, parsed.lines, parsed.relations, allowCut);
+        // 指令只有在整轮成功后才生效，按发言顺序插入。改名本身不会再发起请求。
+        if (parsed.rename && allowRename && getSettings().groupRename !== false) {
+            const { name, actor, at } = parsed.rename;
+            const group = groupAt(ctx, blockIndex);
+            if (group?.members.includes(actor) && name !== group.name && !group.conflict(name)) {
+                entries.splice(at, 0, renameNote(actor, name));
+            }
+        }
         const reply = entries.filter((e) => typeof e !== 'string');
         // 只回了一个 [收款] 也算数：对方收了钱没说话；对方不理（没通过申请、没来加好友）也是正常结果
         // 对方这次给自己起了 / 改了网名（只回了这一行也算数）
         if (nickFor && cleanName(parsed.nick)) renamed = { name: nickFor, nick: cleanName(parsed.nick) };
         if (!entries.length && !actions.length && !seen.length && !quiet && !renamed) {
+            if (parsed.rename) return;
             throw new Error(dropped ? '回复里的发言人不属于这段对话，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
@@ -987,20 +996,23 @@ function contactChoices({ all = false } = {}) {
     const { book } = phoneBook();
     const gone = new Set(hiddenContacts());
     const seen = new Map();
-    for (const c of knownContacts(ctx.chat, ctx.name1, 40)) {
-        const contact = c.members.length ? c.contact : realName(book, c.contact);
-        const key = threadKey({ ...c, contact });
-        if (!seen.has(key)) seen.set(key, { ...c, contact, hidden: gone.has(contact) });
+    for (const c of threadRefs(ctx)) {
+        const contact = c.group ? c.contact : realName(book, c.contact);
+        const key = c.group ? c.key : threadKey({ ...c, contact });
+        if (seen.has(key)) continue;
+        const hiddenAs = c.aliases ? [...c.aliases].find(name => gone.has(name)) ?? c.aliases.values().next().value : contact;
+        seen.set(key, { app: c.app, members: c.members, aliases: c.aliases, contact, hiddenAs, hidden: gone.has(hiddenAs) });
+        if (seen.size >= 40) break;
     }
     const list = all ? [...seen.values()] : [...seen.values()].filter((c) => !c.hidden).slice(0, 8);
     const names = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
     for (const name of names) {
-        if (name && !list.some((c) => c.contact === name) && (all || !gone.has(name))) list.push({ contact: name, app: '', members: [], hidden: gone.has(name) });
+        if (name && !list.some((c) => c.contact === name && !c.members.length) && (all || !gone.has(name))) list.push({ contact: name, app: '', members: [], hidden: gone.has(name) });
     }
     if (all) for (const contact of gone) {
-        if (!list.some(c => c.contact === contact)) list.push({ contact, app: '', members: [], hidden: true });
+        if (!list.some(c => c.contact === contact || c.hiddenAs === contact)) list.push({ contact, app: '', members: [], hidden: true });
     }
     return list;
 }
@@ -1060,8 +1072,12 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
     const current = storyOrigin();
     const typed = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
     if (!typed) throw new Error('还没写发给谁');
-    // 填的是网名、备注：标签里还是写本名（群名不动）
-    const contact = members.length ? typed : realName(phoneBook().book, typed);
+    // 私聊认回本名。群聊按应用和成员认回改过名的同一个群。
+    if (members.length && members.every(n => n === ME || n === ctx.name1)) throw new Error('群聊里还需要其他成员');
+    members = members.filter(n => n !== ME && n !== ctx.name1);
+    const groups = members.length ? groupDirectory(ctx) : null;
+    const requested = groups?.get(threadKey({ app: app || settings.composeApp || '微信', contact: typed, members }));
+    const contact = members.length ? requested?.name ?? typed : realName(phoneBook().book, typed);
     const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
     // 从手机里选的图片：先存进酒馆，图片那一行排在要说的话前面
     if (file) {
@@ -1096,9 +1112,11 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
 
     // 前面带着正文的，总是新开一楼：正文没法塞进上一楼里
     const live = (!lead && last && findPhoneBlocks(last.mes).findLast((b) => {
-        if (b.screen || isFeedBlock(b) || !isUserOwner(b.owner, ctx.name1) || b.contact !== contact || (app && b.app !== app)) return false;
+        if (b.screen || isFeedBlock(b) || !isUserOwner(b.owner, ctx.name1) || (app && b.app !== app)) return false;
+        if (b.contact !== contact && !requested?.aliases.has(b.contact)) return false;
         const roster = participants(b, parseLines(b.body), ctx.name1).members;
-        return threadKey({ ...b, members: roster }) === threadKey({ app: b.app, contact, members });
+        const key = threadKey({ ...b, members: roster });
+        return requested ? groups.get(key) === requested : key === threadKey({ app: b.app, contact, members });
     })) || null;
     const useApp = live?.app || app || settings.composeApp || '微信';
     // 和这个人现在的关系（拉黑 / 删除），群聊没有
@@ -1225,7 +1243,11 @@ async function phoneCommand(args, value) {
         const choices = contactChoices();
         // 弹窗里先替 user 选上最近聊过的那个人，要换再点
         const preset = to || !choices.length ? to : choices[0].contact;
-        const known = choices.find((c) => c.contact === preset && (!app || c.app === app));
+        // 群名可能和角色同名。无成员参数的「发给 TA」优先走本人私聊。
+        const directPerson = to && !members.length && choices.find(c =>
+            !c.members.length && c.contact === to && (!app || !c.app || c.app === app));
+        const known = directPerson || choices.find(c => c.contact === preset && (!app || c.app === app))
+            || choices.find(c => c.aliases?.has(preset) && (!app || c.app === app));
         if (!app) app = known?.app ?? '';
         if (!members.length) members = known?.members ?? [];
         if (!to || !ready) {
@@ -1444,6 +1466,7 @@ async function absorbNicks(mesId) {
     const swipe = message.swipe_id;
     for (const block of findPhoneBlocks(message.mes)) {
         if (isFeedBlock(block)) continue;
+        if (!block.screen && !block.members.length && participants(block, parseLines(block.body), ctx.name1).group) continue;
         const named = storyNick(block, ctx.name1);
         if (getContext().chat[mesId] !== message || message.swipe_id !== swipe) return;
         if (named) await setStoryNick(named.name, named.nick);
@@ -1455,11 +1478,40 @@ async function pickNick(name, app = '') {
     return tidyNick(await generate(await buildNickMessages(name, app), { maxTokens: 300 }));
 }
 
+/** 群名变化跟着当前楼、当前 swipe 存。保留草稿和已有的连发倒计时。 */
+async function editGroupName(message, index) {
+    const ctx = getContext();
+    const st = blockState(message, index);
+    const swipe = message.swipe_id;
+    if (!stillLive(message, swipe) || st.pending) return;
+    const group = groupAt(ctx, index);
+    if (!group) return;
+    const snapshot = captureDraft(null);
+    const key = st.key;
+    try {
+        const name = await askGroupName(group);
+        if (!name || name === group.name) return;
+        snapshot.check();
+        const now = groupAt(getContext(), index);
+        if (!stillLive(message, swipe) || blockState(message, index) !== st || key !== st.key
+            || now?.key !== group.key || now.name !== group.name || now.conflict(name)) {
+            return notify('warning', '群聊已变化，请重新打开群名');
+        }
+        if (st.pending || document.body.dataset.generating) return notify('info', '正在回复，等回复结束后再改群名');
+        commit(message, appendLines(message.mes, index, [renameNote(ME, name)]));
+        refreshPanel(message, index);
+        await saveChanges(message);
+    } catch (err) {
+        notify('warning', String(err?.message ?? err));
+    }
+}
+
 /** user 点了单聊的标题：改备注、起网名，存进这张卡（群聊存进这个群）的通讯录。 */
 async function onContact(message, blockIndex) {
     const ctx = getContext();
     const block = findPhoneBlocks(message.mes)[blockIndex];
-    if (!block?.contact || block.members.length || !isUserOwner(block.owner, ctx.name1)) return;
+    if (!block?.contact || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1)) return;
+    if (participants(block, parseLines(block.body), ctx.name1).group) return editGroupName(message, blockIndex);
     if (lookScope().kind === 'none') return;
     const chatId = ctx.chatId;
     const found = findContact(phoneBook().book, block.contact);
@@ -1483,7 +1535,7 @@ async function onContact(message, blockIndex) {
 /** 这一楼的单聊标签里把网名、备注写成了 contact 的，换回本名。返回改了没有。 */
 function canonFloor(message, book) {
     if (!message || typeof message.mes !== 'string' || !mayHaveBlocks(message.mes)) return false;
-    const next = canonContacts(message.mes, (name) => realName(book, name));
+    const next = canonContacts(message.mes, (name) => realName(book, name), getContext().name1);
     if (next === message.mes) return false;
     if (activeUndo.size) {
         const records = new Set(floorSummary(message, getContext().name1).cast.map(b => activeUndo.get(b.contact)));

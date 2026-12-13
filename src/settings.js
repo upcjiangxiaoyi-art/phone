@@ -65,6 +65,7 @@ export const defaults = Object.freeze({
     contactsByGroup: null, // 群聊自己的通讯录：{ 群 id: [{ name: 本名, nick: 网名, remark: 备注 }] }；每张卡的存在卡里
     userNicks: null, // user 自己的网名：{ 人设名: 网名 }
     contactsInject: true, // 把网名和备注告诉主 AI
+    groupRename: true,
     nickAuto: true, // 角色可以在剧情里自己起网名、改网名（主 AI 写在标签的 nick 里，回短信的模型写 [网名：xxx]）
     atelierRatio: '', // '' = 画笺预设的默认尺寸 | square | portrait | landscape
     atelierQuality: '',
@@ -264,6 +265,8 @@ const HTML = `
         <div class="menu_button menu_button_icon" id="stphone_add_contact"><i class="fa-solid fa-user-plus"></i><span>添加联系人</span></div>
       </div>
       <label class="checkbox_label"><input type="checkbox" data-k="nickAuto"><span>角色在剧情里自己起网名、改网名（关掉以后只有你点魔法棒或手动填）</span></label>
+      <label class="checkbox_label"><input type="checkbox" data-k="groupRename"><span>允许角色在群聊回信时修改群名</span></label>
+      <small>点最新一楼自己手机上的群标题就能改名。关闭上面的开关，你依然可以手动改名。</small>
       <label class="checkbox_label"><input type="checkbox" data-k="contactsInject"><span>把网名和备注告诉主 AI（正文里就能写出“屏幕上亮起的备注是……”这种细节；备注对方不知道）</span></label>
 
       </section>
