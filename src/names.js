@@ -62,37 +62,60 @@ const named = (book) => (Array.isArray(book) ? book : [])
 
 /**
  * 给主 AI 看的通讯录：谁的网名是什么、user 给谁改了什么备注。没东西可说时返回空字符串。
+ * @param {object} [o]
+ * @param {boolean} [o.auto] 角色可以在剧情里自己起网名、改网名：教主 AI 用标签上的 nick 写
  */
-export function bookPrompt(book, { userName = '', myNick = '' } = {}) {
+export function bookPrompt(book, { userName = '', myNick = '', auto = false } = {}) {
     const user = userName || 'user';
     const rows = named(book).map((entry) => `- ${entry.name}：${[entry.nick && `网名「${entry.nick}」`, entry.remark && `${user} 给的备注「${entry.remark}」`].filter(Boolean).join('；')}`);
     const mine = cleanName(myNick);
-    if (!rows.length && !mine) return '';
+    if (!rows.length && !mine && !auto) return '';
     return [
         '<手机通讯录>',
         `${user} 手机上各人的名字。网名是各人自己起的，谁看到的都是它；备注是 ${user} 自己改的，只有 ${user} 的手机上看得到，对方并不知道，除非亲眼看到 ${user} 的手机。`,
         ...rows,
+        !rows.length && '（现在还没有人有网名或备注）',
         mine && `${user} 自己的网名：「${mine}」`,
-        `这些名字只在正文叙述里自然地用：${user} 手机上亮起来的是备注，没有备注的是网名；别人搜到、看到的是网名。<phone> 标签里的 contact、members 和每一行的发送者照旧写本名，不要写网名和备注。`,
+        `这些名字只在正文叙述里自然地用：${user} 手机上亮起来的是备注，没有备注的是网名；别人搜到、看到的是网名。<phone> 标签里的 contact、members 和每一行的发送者永远写本名，不要写网名和备注。`,
+        auto && `网名由各人自己决定：单聊的 <phone> 标签可以多写一个 nick="网名"，写的是 contact 这个人自己起的网名，比如 <phone app="微信" owner="user" contact="本名" nick="TA 的网名">（群聊、朋友圈不写）。上面还没有网名的人第一次发来消息时，按人设替 TA 起一个写上：像 TA 自己会起的，符合性格、年龄和审美，不超过 12 个字，一般不直接用本名。已经有网名的人不用再写 nick；只有剧情里 TA 真的把网名改了（心情、处境有了大变化，很少），才写上新的。`,
         '</手机通讯录>',
     ].filter(Boolean).join('\n');
+}
+
+/**
+ * 主 AI 在标签上写的 nick：这个人自己起 / 改的网名。只认单聊；写的就是本名、或者是 user 自己的不算。
+ * @returns {{name: string, nick: string} | null}
+ */
+export function storyNick(block, userName = '') {
+    const name = String(block?.contact ?? '').trim();
+    const nick = cleanName(block?.attrs?.nick ?? block?.attrs?.nickname);
+    if (!block || block.screen || block.members?.length || !name || !nick || nick === name) return null;
+    if (name === ME || (userName && name === userName)) return null;
+    return { name, nick };
 }
 
 /**
  * 给回短信的模型看的：只有网名（备注是 user 私下起的，对方不知道）。没有网名时返回空字符串。
  * @param {string[]} people 这段对话里除了"我"以外的人（本名）
  */
-export function nickRule(book, people, myNick = '') {
+export function nickRule(book, people, myNick = '', { solo = '' } = {}) {
     const parts = [];
+    let soloNick = '';
     for (const real of people) {
         const entry = findContact(book, real);
         const nick = entry && splitNames(entry.name).includes(real) ? cleanName(entry.nick) : '';
         if (nick) parts.push(`「${real}」的网名是「${nick}」`);
+        if (real === solo) soloNick = nick;
     }
     const mine = cleanName(myNick);
     if (mine) parts.push(`"我"的网名是「${mine}」`);
-    if (!parts.length) return '';
-    return `网名：这个 app 上${parts.join('，')}。网名是各人自己起的，聊天里可以提到、拿来调侃。消息行开头的发送者照旧写本名，不要写网名。`;
+    // 单聊里对方可以自己起、自己改
+    const own = !solo ? ''
+        : soloNick ? `「${solo}」想换网名的时候（很少，心情或处境有了大变化才会），单独一行写 [网名：新的网名]。`
+            : `「${solo}」在这个 app 上还没有网名：按人设替 TA 给自己起一个，在这次回复的最前面单独一行写 [网名：起的名字]，要像 TA 自己会起的，符合性格、年龄和审美，不超过 12 个字，一般不直接用本名；写完照常回消息。`;
+    if (!parts.length && !own) return '';
+    const known = parts.length ? `这个 app 上${parts.join('，')}。网名是各人自己起的，聊天里可以提到、拿来调侃。` : '';
+    return `网名：${known}${own}消息行开头的发送者照旧写本名，不要写网名。`;
 }
 
 /** 模型起的网名：去掉思考、引号、解释，只要第一行。 */

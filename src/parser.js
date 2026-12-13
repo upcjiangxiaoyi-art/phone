@@ -705,6 +705,9 @@ export function stripWrappers(raw) {
     return s;
 }
 
+/** 回复里对方给自己起 / 改网名：[网名：xxx]、[改网名：xxx] */
+const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
+
 /**
  * 把独立 API 的输出整理成对方的消息行。
  * - 模型代写的"我"行直接丢掉
@@ -727,6 +730,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     let clock = base;
     // 没写名字的行算谁的：回复里上一个写了名字的人，还没有就算 contact
     let speaker = contact || '对方';
+    let nick = '';
     const allowed = allowedSenders && new Set(allowedSenders);
     let ignoring = false;
     rows.forEach((row, i) => {
@@ -760,6 +764,12 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             seen.push(look);
             return;
         }
+        // 对方给自己起网名、改网名：[网名：xxx]，不算消息，留最后一个
+        const named = line.text.match(NICK_ACT_RE);
+        if (named) {
+            nick = named[1].trim();
+            return;
+        }
         // 对方拉黑、删除、发好友申请、通过申请：记下是在第几条消息后面做的
         const act = parseRelationAct(line.text);
         if (act) {
@@ -790,7 +800,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         line.open = tailOpen && i === rows.length - 1;
         out.push(line);
     });
-    return { lines: out.slice(0, maxLines), dropped, actions, seen, relations };
+    return { lines: out.slice(0, maxLines), dropped, actions, seen, relations, nick };
 }
 
 export function isUserOwner(owner, userName) {

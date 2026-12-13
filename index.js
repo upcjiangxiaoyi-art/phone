@@ -6,7 +6,7 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
-import { bookPrompt, cleanName, findContact, senderAliases, tidyNick } from './src/names.js';
+import { bookPrompt, cleanName, findContact, senderAliases, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
@@ -171,6 +171,7 @@ async function requestReply(message, blockIndex, earlierSave) {
 
     let frame = 0;
     let written = false;
+    let renamed = null;
     let withPhotos = false;
     let photos = [];
     const release = () => {
@@ -187,7 +188,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, allowedSenders, photos: attached, relation, allowCut } = await buildMessages(mesId, blockIndex);
+        const { messages, block, lines, replyAs, allowedSenders, photos: attached, relation, allowCut, nickFor } = await buildMessages(mesId, blockIndex);
         const replyOptions = { contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
@@ -216,7 +217,9 @@ async function requestReply(message, blockIndex, earlierSave) {
         const { entries, quiet } = settleRelationReply(relation, parsed.lines, parsed.relations, allowCut);
         const reply = entries.filter((e) => typeof e !== 'string');
         // 只回了一个 [收款] 也算数：对方收了钱没说话；对方不理（没通过申请、没来加好友）也是正常结果
-        if (!entries.length && !actions.length && !seen.length && !quiet) {
+        // 对方这次给自己起了 / 改了网名（只回了这一行也算数）
+        if (nickFor && cleanName(parsed.nick)) renamed = { name: nickFor, nick: cleanName(parsed.nick) };
+        if (!entries.length && !actions.length && !seen.length && !quiet && !renamed) {
             throw new Error(dropped ? '回复里的发言人不属于这段对话，已丢弃' : '模型没有返回可用的消息');
         }
         // 等回复期间聊天可能被切走、正文可能被改过
@@ -248,6 +251,7 @@ async function requestReply(message, blockIndex, earlierSave) {
         release();
     }
 
+    if (renamed) await setStoryNick(renamed.name, renamed.nick);
     for (const photo of photos) requestImage(message, photo.index, photo.desc, photo.slot);
     if (written) {
         await earlierSave;
@@ -954,8 +958,43 @@ function syncBookPrompt() {
     if (typeof ctx.setExtensionPrompt !== 'function') return;
     const settings = getSettings();
     const { book, userName, myNick } = phoneBook();
-    const text = settings.enabled && settings.contactsInject !== false ? bookPrompt(book, { userName, myNick }) : '';
+    const text = settings.enabled && settings.contactsInject !== false ? bookPrompt(book, { userName, myNick, auto: settings.nickAuto !== false }) : '';
     ctx.setExtensionPrompt(BOOK_PROMPT_KEY, text, ctx.extensionPromptTypes?.IN_PROMPT ?? 0, 0);
+}
+
+/**
+ * 剧情里这个人给自己起了 / 改了网名：记进这张卡（群聊是这个群）的通讯录，提示一句。
+ * @returns {Promise<boolean>} 真的变了没有
+ */
+async function setStoryNick(name, nick) {
+    const scope = lookScope();
+    if (scope.kind === 'none' || !name || !nick || nick === name) return false;
+    const found = findContact(phoneBook().book, name);
+    const known = found && splitNames(found.name).includes(name) ? found : null;
+    if (known && cleanName(known.nick) === nick) return false;
+    const list = scopeContacts(scope);
+    const entry = list.find((item) => splitNames(item.name).includes(name));
+    if (entry) entry.nick = nick;
+    else list.push({ name, nick, remark: known?.remark ?? '' });
+    saveScopeContacts(scope, list);
+    await flushLooks();
+    contactsChanged();
+    notify('info', cleanName(known?.nick) ? `${name} 把网名改成了「${nick}」` : `${name} 给自己起了网名「${nick}」`);
+    return true;
+}
+
+/** 主 AI 新写的一楼里，单聊标签上带着 nick 的：那是这个人自己起 / 改的网名，记下来。 */
+async function absorbNicks(mesId) {
+    const settings = getSettings();
+    if (!settings.enabled || settings.nickAuto === false) return;
+    const ctx = getContext();
+    const message = ctx.chat[mesId];
+    if (!message || message.is_user || message.is_system || !String(message.mes ?? '').includes('nick')) return;
+    for (const block of findPhoneBlocks(message.mes)) {
+        if (isFeedBlock(block)) continue;
+        const named = storyNick(block, ctx.name1);
+        if (named) await setStoryNick(named.name, named.nick);
+    }
 }
 
 /** 让这个人按人设自己起一个网名。 */
@@ -1022,7 +1061,9 @@ function bindEvents() {
         const original = getContext().chat[Number(mesId)];
         const swipe = original?.swipe_id;
         setTimeout(() => {
-            if (original && stillLive(original, swipe)) autoImages(Number(mesId));
+            if (!original || !stillLive(original, swipe)) return;
+            autoImages(Number(mesId));
+            absorbNicks(Number(mesId)).catch((err) => console.error(LOG, '记网名失败', err));
         }, 0);
     });
     // 中途停止的流式消息不一定会再触发渲染事件，这里补一次
@@ -1070,7 +1111,7 @@ async function init() {
                 restoreAll();
                 renderAll();
             }
-            if (key === 'enabled' || key === 'contactsInject') syncBookPrompt();
+            if (key === 'enabled' || key === 'contactsInject' || key === 'nickAuto') syncBookPrompt();
             if (key === 'enabled') {
                 if (getSettings().enabled) renderAll();
                 else {

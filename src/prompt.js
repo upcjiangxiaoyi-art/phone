@@ -140,7 +140,9 @@ export async function buildMessages(mesId, blockIndex) {
     if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster))}`;
     // 网名：对方和"我"在这个 app 上叫什么（备注是 user 私下起的，对方不知道，不给）
     const { book, myNick } = phoneBook();
-    const nicks = nickRule(book, allowedSenders, myNick);
+    // 单聊里对方可以在剧情里自己起、自己改网名（设置里能关）
+    const nickFor = !group && block.contact && settings.nickAuto !== false ? block.contact : '';
+    const nicks = nickRule(book, allowedSenders, myNick, { solo: nickFor });
     if (nicks) system[0] += `\n${ruleNo++}. ${nicks}`;
     // 两个人现在的关系（拉黑 / 删除）：前面楼里做的也算。群聊里没有这回事
     const relation = group ? null : relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex });
@@ -198,6 +200,7 @@ export async function buildMessages(mesId, blockIndex) {
         lines,
         relation,
         allowCut,
+        nickFor,
         // 群名不是人：没写名字的行算最近说话的那个成员
         allowedSenders,
         replyAs: group ? (speakers.findLast(name => roster.includes(name)) ?? roster[0] ?? contact) : contact,

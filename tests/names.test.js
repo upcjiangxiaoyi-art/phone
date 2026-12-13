@@ -62,7 +62,7 @@ test('bookPrompt：告诉主 AI 网名和备注，标签里照旧写本名', () 
     assert.match(text, /- 周姐：江小漪 给的备注「房东」\n/);
     assert.doesNotMatch(text, /没名字/);
     assert.match(text, /江小漪 自己的网名：「实乃梨」/);
-    assert.match(text, /照旧写本名，不要写网名和备注。\n<\/手机通讯录>$/);
+    assert.match(text, /永远写本名，不要写网名和备注。\n<\/手机通讯录>$/);
     assert.equal(bookPrompt([], { userName: '江小漪' }), '');
     assert.equal(bookPrompt([{ name: '陆羽', nick: '', remark: '' }], {}), '');
     assert.match(bookPrompt([], { userName: '江小漪', myNick: '实乃梨' }), /自己的网名：「实乃梨」/);
@@ -81,4 +81,42 @@ test('tidyNick：模型起的网名只留名字本身', () => {
     assert.equal(tidyNick('网名：平安是福\n（解释：……）'), '平安是福');
     assert.equal(tidyNick('"今天也不想上班"'), '今天也不想上班');
     assert.equal(tidyNick(''), '');
+});
+
+test('剧情里自己起网名：主 AI 写在标签的 nick 里，回短信的模型写 [网名：xxx]', async () => {
+    const { storyNick } = await import('../src/names.js');
+    const { findPhoneBlocks } = await import('../src/parser.js');
+    const blocks = findPhoneBlocks([
+        '<phone app="微信" owner="user" contact="斯长留" nick="S.">\n[10:00] 斯长留：在吗\n</phone>',
+        '<phone app="微信" owner="user" contact="相亲相爱一家人" members="斯长留、陆羽" nick="家">\n[10:00] 陆羽：在\n</phone>',
+        '<phone app="微信" owner="user" contact="陆羽" nick="陆羽">\n[10:00] 陆羽：在\n</phone>',
+        '<phone app="微信" owner="斯长留" contact="江小漪" nick="实乃梨">\n[10:00] 江小漪：在\n</phone>',
+        '<phone app="微信" owner="user" contact="周姐">\n[10:00] 周姐：房租\n</phone>',
+        '<phone app="QQ" owner="user" contact="周姐" nick=" 平安 是福\n">\n[10:00] 周姐：房租\n</phone>',
+    ].join('\n'));
+    assert.deepEqual(blocks.map((b) => storyNick(b, '江小漪')), [
+        { name: '斯长留', nick: 'S.' }, null, null, null, null, { name: '周姐', nick: '平安 是福' },
+    ]);
+
+    // 回短信的模型
+    let r = parseReply('[网名：林间有鹿]\n斯长留：在呢', { contact: '斯长留', allowedSenders: ['斯长留'] });
+    assert.equal(r.nick, '林间有鹿');
+    assert.deepEqual(r.lines.map((l) => l.text), ['在呢']);
+    r = parseReply('斯长留：哼\n【改网名： 不想说话 】', { contact: '斯长留', allowedSenders: ['斯长留'] });
+    assert.equal(r.nick, '不想说话');
+    assert.deepEqual(r.lines.map((l) => l.text), ['哼']);
+    assert.equal(parseReply('斯长留：我网名：随便起的', { contact: '斯长留' }).nick, '');
+
+    // 规则：没网名的让 TA 起一个，有网名的可以换；群聊里不提
+    assert.match(nickRule(book, ['周姐'], '', { solo: '周姐' }), /^网名：「周姐」在这个 app 上还没有网名：[\s\S]*\[网名：起的名字\][\s\S]*发送者照旧写本名/);
+    assert.match(nickRule(book, ['斯长留'], '实乃梨', { solo: '斯长留' }), /「斯长留」的网名是「S\.」，"我"的网名是「实乃梨」[\s\S]*想换网名的时候[\s\S]*\[网名：新的网名\]/);
+    assert.doesNotMatch(nickRule(book, ['斯长留', '陆羽'], ''), /想换网名|还没有网名/);
+    assert.equal(nickRule([], ['路人']), '');
+
+    // 给主 AI 的说明：开着自动起名时，通讯录是空的也要教
+    const text = bookPrompt([], { userName: '江小漪', auto: true });
+    assert.match(text, /（现在还没有人有网名或备注）/);
+    assert.match(text, /nick="网名"[\s\S]*还没有网名的人第一次发来消息时/);
+    assert.doesNotMatch(bookPrompt(book, { userName: '江小漪' }), /nick=/);
+    assert.match(bookPrompt(book, { userName: '江小漪', auto: true }), /- 斯长留：网名「S\.」[\s\S]*nick="网名"/);
 });
