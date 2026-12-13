@@ -852,6 +852,38 @@ export function buildPhoneBlock({ app, contact, members = [], lines }) {
     return `<phone ${attrs.join(' ')}>\n${lines.map((l) => (typeof l === 'string' ? l : formatLine(l))).join('\n')}\n</phone>`;
 }
 
+const CONTACT_ATTR_RE = /(\bcontact\s*=\s*)(?:"[^"]*"|'[^']*'|“[^”]*”|[^\s"'>]+)/i;
+const LINE_HEAD_RE = /^\s*(?:[[【][^\]】]*[\]】])?\s*/;
+
+/**
+ * 主 AI 把网名、备注写进了单聊标签的 contact（连同那个人发言前面的名字）：换回本名。
+ * 认人、拉黑、接着聊、长相都靠本名，写成别的就成了"另一个人"。群聊、朋友圈、屏幕不动。
+ * @param {(name: string) => string} real 这个名字的本名；不认识就原样返回
+ * @returns {string} 新的正文；没有要改的就是原来那一份
+ */
+export function canonContacts(text, real) {
+    const src = String(text ?? '');
+    if (!mayHaveBlocks(src)) return src;
+    let out = '';
+    let last = 0;
+    for (const block of findPhoneBlocks(src)) {
+        if (block.screen || isFeedBlock(block) || !block.contact || block.members.length) continue;
+        const alias = block.contact;
+        const name = attrValue(real(alias));
+        if (!name || name === alias) continue;
+        const open = src.slice(block.start, block.bodyStart).replace(CONTACT_ATTR_RE, (m, head) => `${head}"${name}"`);
+        const body = block.body.split('\n').map((line) => {
+            const parsed = parseLine(line);
+            if (parsed?.type !== 'msg' || parsed.sender !== alias) return line;
+            const head = line.match(LINE_HEAD_RE)[0].length;
+            return line.startsWith(alias, head) ? line.slice(0, head) + name + line.slice(head + alias.length) : line;
+        }).join('\n');
+        out += src.slice(last, block.start) + open + body;
+        last = block.bodyEnd;
+    }
+    return last ? out + src.slice(last) : src;
+}
+
 /**
  * 这段聊天里 user 的手机上出现过的联系人和群，最近聊过的排前面。
  * @param {Array<string|{mes:string}>} texts 各楼正文或酒馆消息（后者可复用索引）

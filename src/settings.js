@@ -1,6 +1,7 @@
 // 设置的默认值、读写，以及扩展面板里的配置页。
 
 import { contactsChanged, flushLooks, lookScope, myNick, saveScopeContacts, saveScopeLooks, scopeContacts, scopeLooks, setMyNick } from './looks.js';
+import { setNick } from './names.js';
 import { WORLDBOOK_NAME, applySpeakRule } from './worldbook.js';
 
 export const SETTINGS_KEY = 'interactive_phone';
@@ -729,6 +730,18 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                     entry[key] = node.value;
                     save();
                 });
+                if (key === 'nick') {
+                    // 改掉的旧网名记下来：旧楼里写着它的还认得出是这个人
+                    let before = entry.nick ?? '';
+                    node.addEventListener('focus', () => { before = entry.nick ?? ''; });
+                    node.addEventListener('change', () => {
+                        const now = entry.nick ?? '';
+                        entry.nick = before;
+                        setNick(entry, now);
+                        before = entry.nick;
+                        save();
+                    });
+                }
                 node.addEventListener('change', contactsDone);
                 return node;
             };
@@ -749,8 +762,8 @@ export function mountSettings({ onChange, onTest, onFetchModels, onImportQuickRe
                     const picked = await onPickNick(name.value);
                     if (!picked) toastr?.warning('没想出来，再点一次或者自己写', '互动手机');
                     else if (list.includes(entry)) {
-                        entry.nick = picked;
-                        nick.value = picked;
+                        setNick(entry, picked);
+                        nick.value = entry.nick;
                         save();
                         contactsDone();
                     }

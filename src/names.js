@@ -10,10 +10,22 @@ export function cleanName(value) {
     return String(value ?? '').replace(/[\r\n<>"[\]【】]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 }
 
+const MAX_WAS = 12;
+
+/** 用过的网名：只留字，去掉空的和重复的，最多留最近的十来个。 */
+export function cleanWas(raw) {
+    const out = [];
+    for (const item of Array.isArray(raw) ? raw : []) {
+        const nick = cleanName(item);
+        if (nick && !out.includes(nick)) out.push(nick);
+    }
+    return out.slice(-MAX_WAS);
+}
+
 /**
  * 这个名字是通讯录里的哪一条：先按本名（可以写别名，用 / 隔开），再按网名、备注
- * （主 AI 偶尔会把网名、备注直接写进标签里）。
- * @param {{name: string, nick?: string, remark?: string}[]} book
+ * （主 AI 偶尔会把网名、备注直接写进标签里），最后按以前用过的网名（改名之前写下的旧楼）。
+ * @param {{name: string, nick?: string, remark?: string, was?: string[]}[]} book
  */
 export function findContact(book, name) {
     const key = String(name ?? '').trim();
@@ -21,7 +33,66 @@ export function findContact(book, name) {
     if (!key) return null;
     return list.find((entry) => splitNames(entry?.name).includes(key))
         ?? list.find((entry) => cleanName(entry?.nick) === key || cleanName(entry?.remark) === key)
+        ?? list.find((entry) => cleanWas(entry?.was).includes(key))
         ?? null;
+}
+
+/**
+ * 标签里写的名字到底是谁：是本名就原样返回；是某个人的网名、备注、用过的网名，返回那个人的本名；
+ * 通讯录里没有这个人，也原样返回。
+ */
+export function realName(book, name) {
+    const key = String(name ?? '').trim();
+    const entry = findContact(book, key);
+    if (!entry) return key;
+    const names = splitNames(entry.name);
+    return names.includes(key) ? key : (names[0] ?? key);
+}
+
+/** 给这个人换网名，旧的记进"用过的网名"里：以后旧楼里写着旧网名的，还认得出是 TA。直接改 entry。 */
+export function setNick(entry, nick) {
+    const next = cleanName(nick);
+    const old = cleanName(entry.nick);
+    const was = cleanWas(entry.was).filter((item) => item !== next);
+    if (old && old !== next && !was.includes(old)) was.push(old);
+    entry.nick = next;
+    entry.was = was.slice(-MAX_WAS);
+    return entry;
+}
+
+/**
+ * 修通讯录里串起来的"假人"：以前主 AI 把网名写进标签的 contact 时，网名被当成了一个新的人，
+ * 又给这个"人"起了网名，一个接一个（斯长留→156500，156500→160500，160500→164500）。
+ * 本名正好是另一个人的网名 / 用过的网名 / 备注、自己又没有备注的那一条，并回那个人身上。
+ * @returns {{list: object[], changed: boolean}} 新的名单（不改传进来的）
+ */
+export function mendBook(raw) {
+    const list = (Array.isArray(raw) ? raw : []).map((entry) => ({ ...entry, was: cleanWas(entry?.was) }));
+    let changed = false;
+    for (let guard = list.length; guard > 0; guard--) {
+        let merged = false;
+        for (const ghost of list) {
+            const names = splitNames(ghost.name);
+            if (names.length !== 1 || cleanName(ghost.remark)) continue;
+            const key = names[0];
+            const owner = list.find((entry) => entry !== ghost && !splitNames(entry.name).includes(key)
+                && (cleanName(entry.nick) === key || cleanName(entry.remark) === key || entry.was.includes(key)));
+            if (!owner) continue;
+            const trail = [...ghost.was, cleanName(ghost.nick)].filter(Boolean);
+            if (owner.was.includes(key) && cleanName(owner.nick) && cleanName(owner.nick) !== key) {
+                // 假人顶着的是这个人早就不用的网名：它后来起的那些也都算用过的，现在的网名不动
+                owner.was = cleanWas([...trail.filter((item) => item !== cleanName(owner.nick)), ...owner.was]);
+            } else {
+                // 假人顶着的是这个人现在的网名（或者备注）：假人后来起的网名更新，一个个接上去
+                for (const nick of trail) setNick(owner, nick);
+            }
+            list.splice(list.indexOf(ghost), 1);
+            merged = changed = true;
+            break;
+        }
+        if (!merged) break;
+    }
+    return { list: changed ? list : (Array.isArray(raw) ? raw : []), changed };
 }
 
 /**
@@ -49,7 +120,7 @@ export function senderAliases(book, allowed = []) {
     for (const real of allowed) {
         const entry = findContact(book, real);
         if (!entry || !splitNames(entry.name).includes(real)) continue;
-        for (const alias of [cleanName(entry.nick), cleanName(entry.remark), ...splitNames(entry.name)]) {
+        for (const alias of [cleanName(entry.nick), cleanName(entry.remark), ...splitNames(entry.name), ...cleanWas(entry.was)]) {
             if (alias && alias !== real && !allowed.includes(alias) && !map.has(alias)) map.set(alias, real);
         }
     }

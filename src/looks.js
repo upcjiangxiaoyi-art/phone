@@ -3,6 +3,7 @@
 // 群聊没有单独的卡，群自己的存在插件设置里；长相另外有一份所有卡通用的（settings.imageLooks）。
 // user 自己的网名跟着人设名走，存在插件设置里（settings.userNicks）。
 import { mergeLooks } from './compose.js';
+import { cleanWas } from './names.js';
 import { getContext, getSettings, saveSettings } from './settings.js';
 
 const CARD_KEY = 'interactive_phone';
@@ -16,7 +17,11 @@ const contactListeners = new Set();
 const clean = (entry) => ({ name: String(entry?.name ?? ''), look: String(entry?.look ?? ''), ref: String(entry?.ref ?? '') });
 /** 卡是别人做的，里面的东西不一定规矩：只认 名字 / 长相 / 垫图 三样，都当成字。 */
 const cleanList = (raw) => (Array.isArray(raw) ? raw.filter((entry) => entry && typeof entry === 'object').slice(0, MAX_LOOKS).map(clean) : []);
-const cleanContact = (entry) => ({ name: String(entry?.name ?? ''), nick: String(entry?.nick ?? ''), remark: String(entry?.remark ?? '') });
+/** 用过的网名（改名之前的旧楼里还写着）：只认字，最多十来个。没有就不带这一项。 */
+const cleanContact = (entry) => {
+    const was = cleanWas(entry?.was);
+    return { name: String(entry?.name ?? ''), nick: String(entry?.nick ?? ''), remark: String(entry?.remark ?? ''), ...(was.length ? { was } : {}) };
+};
 /** 通讯录同理：只认 本名 / 网名 / 备注。 */
 const cleanContacts = (raw) => (Array.isArray(raw) ? raw.filter((entry) => entry && typeof entry === 'object').slice(0, MAX_LOOKS).map(cleanContact) : []);
 const storedIn = (avatar) => getContext().characters?.find((c) => c.avatar === avatar)?.data?.extensions?.[CARD_KEY] ?? {};
@@ -180,7 +185,7 @@ export function setMyNick(value) {
 
 /**
  * 现在这段聊天用的通讯录：这张卡的；群聊里是群自己的，再加上群里每张卡的。前面的优先。
- * @returns {{book: {name: string, nick: string, remark: string}[], userName: string, myNick: string}}
+ * @returns {{book: {name: string, nick: string, remark: string, was: string[]}[], userName: string, myNick: string}}
  */
 export function phoneBook() {
     const ctx = getContext();
@@ -192,7 +197,7 @@ export function phoneBook() {
     }
     const fill = (text) => (text.includes('{{') ? ctx.substituteParams(text) : text);
     return {
-        book: lists.flat().map((entry) => ({ name: fill(String(entry?.name ?? '')), nick: String(entry?.nick ?? ''), remark: String(entry?.remark ?? '') })),
+        book: lists.flat().map((entry) => ({ name: fill(String(entry?.name ?? '')), nick: String(entry?.nick ?? ''), remark: String(entry?.remark ?? ''), was: cleanWas(entry?.was) })),
         userName: ctx.name1 ?? '',
         myNick: myNick(),
     };

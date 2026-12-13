@@ -603,3 +603,59 @@ test('settleRelationReply：对方的回复放到现在的关系里看', () => {
     // 被对方拉黑着：什么都到不了
     assert.deepEqual(settle(state(RELATION_MARKS.theirBlock), '嗯'), { entries: [], quiet: true });
 });
+
+// ───────── 标签里写了网名：换回本名 ─────────
+
+test('canonContacts：单聊标签的 contact 和那个人的发言换回本名，别的一个字不动', async () => {
+    const { canonContacts } = await import('../src/parser.js');
+    const real = (name) => ({ 156500: '斯长留', 大笨蛋: '斯长留' }[name] ?? name);
+    const text = [
+        '他看了眼手机。',
+        '<phone app="微信" owner="user" contact="156500" nick="160500">',
+        '[22:57] 156500：到家没？',
+        '【22:58】156500: 156500 是我新号',
+        '[22:59] 我：156500：这是什么',
+        '[系统：对方把我拉黑了]',
+        '</phone>',
+        "<phone app='QQ' owner=\"user\" contact='大笨蛋'>",
+        '大笨蛋：在吗',
+        '</phone>',
+        '<phone app="微信" owner="user" contact="陈呈">',
+        '[23:00] 陈呈：156500 是谁',
+        '</phone>',
+    ].join('\n');
+    const out = canonContacts(text, real);
+    assert.equal(out, [
+        '他看了眼手机。',
+        '<phone app="微信" owner="user" contact="斯长留" nick="160500">',
+        '[22:57] 斯长留：到家没？',
+        '【22:58】斯长留: 156500 是我新号',
+        '[22:59] 我：156500：这是什么',
+        '[系统：对方把我拉黑了]',
+        '</phone>',
+        "<phone app='QQ' owner=\"user\" contact=\"斯长留\">",
+        '斯长留：在吗',
+        '</phone>',
+        '<phone app="微信" owner="user" contact="陈呈">',
+        '[23:00] 陈呈：156500 是谁',
+        '</phone>',
+    ].join('\n'));
+    // 再过一遍不再变
+    assert.equal(canonContacts(out, real), out);
+});
+
+test('canonContacts：群聊、朋友圈、屏幕、没有要改的都原样返回', async () => {
+    const { canonContacts } = await import('../src/parser.js');
+    const real = (name) => (name === '156500' ? '斯长留' : name);
+    const keep = [
+        '<phone app="微信" owner="user" contact="156500" members="斯长留、陈呈">\n[10:00] 陈呈：在\n</phone>',
+        '<phone app="朋友圈" owner="user">\n[10:00] 156500：今天\n</phone>',
+        '<phone app="微信" owner="user" contact="斯长留">\n[10:00] 斯长留：在\n</phone>',
+        '没有手机的一楼，156500',
+        '<phone app="微信" owner="user" contact="156500">\n[10:00] 156500：没写完',
+    ];
+    for (const text of keep) assert.equal(canonContacts(text, real), text);
+    // 别人的手机上也一样认
+    assert.equal(canonContacts('<phone app="微信" owner="陈呈" contact="156500">\n[10:00] 156500：借点钱\n[10:01] 陈呈：不借\n</phone>', real),
+        '<phone app="微信" owner="陈呈" contact="斯长留">\n[10:00] 斯长留：借点钱\n[10:01] 陈呈：不借\n</phone>');
+});

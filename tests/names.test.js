@@ -120,3 +120,77 @@ test('剧情里自己起网名：主 AI 写在标签的 nick 里，回短信的�
     assert.doesNotMatch(bookPrompt(book, { userName: '江小漪' }), /nick=/);
     assert.match(bookPrompt(book, { userName: '江小漪', auto: true }), /- 斯长留：网名「S\.」[\s\S]*nick="网名"/);
 });
+
+// ───────── 改过的网名、网名被当成人名 ─────────
+
+test('改网名：旧的记进用过的网名，旧楼里写着旧网名的还认得出是谁', async () => {
+    const { setNick, realName, cleanWas } = await import('../src/names.js');
+    const entry = { name: '斯长留', nick: '156500', remark: '' };
+    setNick(entry, '160500');
+    setNick(entry, '164500');
+    assert.deepEqual(entry, { name: '斯长留', nick: '164500', remark: '', was: ['156500', '160500'] });
+    // 改回以前用过的：现在的网名不留在"用过的"里
+    setNick(entry, '156500');
+    assert.deepEqual(entry.was, ['160500', '164500']);
+    assert.equal(realName([entry], '160500'), '斯长留');
+    assert.equal(realName([entry], '156500'), '斯长留');
+    assert.equal(realName([entry], '斯长留'), '斯长留');
+    assert.equal(realName([entry], '路人甲'), '路人甲');
+    // 本名优先：真有一个叫这个名字的人，就是那个人
+    assert.equal(realName([entry, { name: '160500', nick: '', remark: '' }], '160500'), '160500');
+    assert.deepEqual(cleanWas(['a', '', 'a', null, ' b ']), ['a', 'b']);
+    assert.equal(cleanWas(Array.from({ length: 30 }, (_, i) => `n${i}`)).length, 12);
+});
+
+test('网名、备注、用过的网名都能认回本名；别名写哪个就是哪个', async () => {
+    const { realName } = await import('../src/names.js');
+    assert.equal(realName(book, 'S.'), '斯长留');
+    assert.equal(realName(book, '大笨蛋'), '斯长留');
+    assert.equal(realName(book, '长留'), '长留');
+    assert.equal(realName(book, '房东'), '周姐');
+    assert.equal(realName(book, ''), '');
+});
+
+test('修通讯录：网名被当成新的人、一个接一个串起来的，并回本人', async () => {
+    const { mendBook } = await import('../src/names.js');
+    const chain = [
+        { name: '斯长留', nick: '156500', remark: '' },
+        { name: '156500', nick: '160500', remark: '' },
+        { name: '陈呈', nick: '', remark: '呈哥' },
+        { name: '160500', nick: '164500', remark: '' },
+    ];
+    const fixed = mendBook(chain);
+    assert.equal(fixed.changed, true);
+    assert.deepEqual(fixed.list, [
+        { name: '斯长留', nick: '164500', remark: '', was: ['156500', '160500'] },
+        { name: '陈呈', nick: '', remark: '呈哥', was: [] },
+    ]);
+    assert.equal(chain.length, 4, '不改传进来的名单');
+    // 顺序反着存的也一样
+    assert.deepEqual(mendBook([chain[3], chain[1], chain[0]]).list, [{ name: '斯长留', nick: '164500', remark: '', was: ['156500', '160500'] }]);
+    // 修过一遍就不再动
+    assert.equal(mendBook(fixed.list).changed, false);
+    // 顶着备注的假人：它起的网名是本人的新网名
+    assert.deepEqual(mendBook([{ name: '斯长留', nick: '阿留', remark: '大笨蛋' }, { name: '大笨蛋', nick: '新名', remark: '' }]).list,
+        [{ name: '斯长留', nick: '新名', remark: '大笨蛋', was: ['阿留'] }]);
+    // 顶着早就不用的网名的假人：本人现在的网名不动
+    assert.deepEqual(mendBook([{ name: '斯长留', nick: '170000', remark: '', was: ['156500'] }, { name: '156500', nick: '160500', remark: '' }]).list,
+        [{ name: '斯长留', nick: '170000', remark: '', was: ['160500', '156500'] }]);
+});
+
+test('修通讯录：正常的名单不动；自己有备注的、写了别名的不当成假人', async () => {
+    const { mendBook } = await import('../src/names.js');
+    assert.equal(mendBook(book).changed, false);
+    assert.equal(mendBook(book).list, book);
+    // 真有个人叫"小鱼"（user 给了备注），正好和别人的网名重名：不合并
+    const two = [{ name: '斯长留', nick: '小鱼', remark: '' }, { name: '小鱼', nick: '', remark: '隔壁的' }];
+    assert.equal(mendBook(two).changed, false);
+    assert.equal(mendBook([{ name: '斯长留', nick: '小鱼', remark: '' }, { name: '小鱼/鱼', nick: 'x', remark: '' }]).changed, false);
+    assert.equal(mendBook(null).changed, false);
+});
+
+test('对方的发言写成了用过的网名：也换回本名', () => {
+    const map = senderAliases([{ name: '斯长留', nick: '164500', remark: '', was: ['156500'] }], ['斯长留']);
+    assert.equal(map.get('156500'), '斯长留');
+    assert.equal(map.get('164500'), '斯长留');
+});

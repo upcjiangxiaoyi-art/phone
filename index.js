@@ -6,11 +6,11 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
-import { bookPrompt, cleanName, findContact, senderAliases, storyNick, tidyNick } from './src/names.js';
+import { bookPrompt, cleanName, cleanWas, findContact, mendBook, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
-    cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
+    canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { blockState, refreshPanel, renderAll, renderFloor, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
@@ -396,6 +396,8 @@ function onTyping(message, blockIndex) {
 function onSend(message, blockIndex, input, { now = false } = {}) {
     const ctx = getContext();
     const mesId = ctx.chat.indexOf(message);
+    // 这一楼的标签里写着网名、备注（手改的正文、别处塞进来的楼）：先换回本名再接着聊
+    if (mesId >= 0) canonFloor(message, phoneBook().book);
     const block = findPhoneBlocks(message.mes)[blockIndex];
     if (mesId < 0 || !block) {
         notify('warning', '这段手机对话已经不在了，消息没发出去');
@@ -808,7 +810,15 @@ async function postUserFloor(text) {
 /** 这段聊天里能直接点的联系人：手机里聊过的人和群，再加上当前角色（群聊卡是各个成员）。 */
 function contactChoices() {
     const ctx = getContext();
-    const list = knownContacts(ctx.chat, ctx.name1);
+    // 旧楼里写着网名、备注的（主 AI 写的）：认回本名，同一个人只留一个
+    const { book } = phoneBook();
+    const seen = new Map();
+    for (const c of knownContacts(ctx.chat, ctx.name1, 16)) {
+        const contact = c.members.length ? c.contact : realName(book, c.contact);
+        const key = JSON.stringify([c.app, contact]);
+        if (!seen.has(key)) seen.set(key, { ...c, contact });
+    }
+    const list = [...seen.values()].slice(0, 8);
     const names = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
@@ -830,8 +840,10 @@ async function startThread({ to, app, members = [], text, reply, time, narration
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
     if (ctx.characterId === undefined && !ctx.groupId) throw new Error('先打开一段聊天');
     if (document.body.dataset.generating) throw new Error('主 AI 正在写，等它写完再发');
-    const contact = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
-    if (!contact) throw new Error('还没写发给谁');
+    const typed = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
+    if (!typed) throw new Error('还没写发给谁');
+    // 填的是网名、备注：标签里还是写本名（群名不动）
+    const contact = members.length ? typed : realName(phoneBook().book, typed);
     const mode = replyMode(reply) || replyMode(settings.composeReply) || 'phone';
     const lastId = ctx.chat.length - 1;
     const last = ctx.chat[lastId];
@@ -1047,18 +1059,21 @@ function syncBookPrompt() {
  */
 async function setStoryNick(name, nick) {
     const scope = lookScope();
-    if (scope.kind === 'none' || !name || !nick || nick === name) return false;
-    const found = findContact(phoneBook().book, name);
-    const known = found && splitNames(found.name).includes(name) ? found : null;
+    if (scope.kind === 'none' || !name || !nick) return false;
+    // 标签里写的可能是网名、备注：认回本名，别把网名当成一个新的人再给"TA"起网名
+    const { book } = phoneBook();
+    const real = realName(book, name);
+    if (nick === real) return false;
+    const known = findContact(book, real);
     if (known && cleanName(known.nick) === nick) return false;
     const list = scopeContacts(scope);
-    const entry = list.find((item) => splitNames(item.name).includes(name));
-    if (entry) entry.nick = nick;
-    else list.push({ name, nick, remark: known?.remark ?? '' });
+    const entry = list.find((item) => splitNames(item.name).includes(real));
+    if (entry) setNick(entry, nick);
+    else list.push(setNick({ name: real, nick: known?.nick ?? '', remark: known?.remark ?? '', was: cleanWas(known?.was) }, nick));
     saveScopeContacts(scope, list);
     await flushLooks();
     contactsChanged();
-    notify('info', cleanName(known?.nick) ? `${name} 把网名改成了「${nick}」` : `${name} 给自己起了网名「${nick}」`);
+    notify('info', cleanName(known?.nick) ? `${real} 把网名改成了「${nick}」` : `${real} 给自己起了网名「${nick}」`);
     return true;
 }
 
@@ -1098,12 +1113,48 @@ async function onContact(message, blockIndex) {
     const nick = cleanName(picked.nick);
     const remark = cleanName(picked.remark);
     const entry = list.find((item) => splitNames(item.name).includes(real));
-    if (entry) Object.assign(entry, { nick, remark });
+    if (entry) Object.assign(setNick(entry, nick), { remark });
     else if (nick || remark) list.push({ name: real, nick, remark });
     else return;
     saveScopeContacts(scope, list);
     await flushLooks();
     contactsChanged();
+}
+
+/** 这一楼的单聊标签里把网名、备注写成了 contact 的，换回本名。返回改了没有。 */
+function canonFloor(message, book) {
+    if (!message || typeof message.mes !== 'string' || !mayHaveBlocks(message.mes)) return false;
+    const next = canonContacts(message.mes, (name) => realName(book, name));
+    if (next === message.mes) return false;
+    commit(message, next);
+    return true;
+}
+
+/** 整段聊天过一遍（打开聊天、通讯录改了的时候）：有改动就存一次。 */
+function canonChat() {
+    if (!getSettings().enabled) return false;
+    const { book } = phoneBook();
+    if (!book.some((entry) => cleanName(entry.nick) || cleanName(entry.remark) || entry.was.length)) return false;
+    let touched = null;
+    for (const message of getContext().chat) {
+        if (canonFloor(message, book)) touched = message;
+    }
+    if (touched) saveChanges(touched);
+    return !!touched;
+}
+
+/** 打开聊天时：先把通讯录里串起来的"假人"并回本人，再把旧楼标签里的网名换回本名。 */
+function tidyContacts() {
+    if (!getSettings().enabled) return;
+    const scope = lookScope();
+    if (scope.kind === 'none') return;
+    const { list, changed } = mendBook(scopeContacts(scope));
+    if (changed) {
+        saveScopeContacts(scope, list);
+        flushLooks();
+        refreshContactsList();
+    }
+    canonChat();
 }
 
 function bindEvents() {
@@ -1112,6 +1163,11 @@ function bindEvents() {
 
     eventSource.on(ev.CHAT_CHANGED, () => {
         abortAll();
+        try {
+            tidyContacts();
+        } catch (err) {
+            console.error(LOG, '整理通讯录失败', err);
+        }
         renderAll();
         syncBookPrompt();
     });
@@ -1120,6 +1176,8 @@ function bindEvents() {
     onContactsChange(() => {
         syncBookPrompt();
         refreshContactsList();
+        // 新填的网名、备注在旧楼的标签里被当成人名写过：换回本名
+        canonChat();
         // 只重画手机面板：整楼重排会把楼里别的扩展画的东西（状态栏之类）冲成代码
         if (getSettings().enabled) repaintPanels();
     });
@@ -1130,6 +1188,7 @@ function bindEvents() {
     eventSource.on(ev.MESSAGE_SWIPED, (mesId) => {
         const message = getContext().chat[Number(mesId)];
         if (message) resetFloorState(message, cancelWait);
+        if (message && getSettings().enabled && canonFloor(message, phoneBook().book)) saveChanges(message);
         rerender(mesId);
     });
     eventSource.on(ev.MESSAGE_DELETED, () => syncLiveFloor());
@@ -1138,6 +1197,8 @@ function bindEvents() {
         if (type === 'first_message') return;
         const original = getContext().chat[Number(mesId)];
         const swipe = original?.swipe_id;
+        // 主 AI 把网名、备注写进了 contact：趁还没画出来换回本名（酒馆随后会存这一楼）
+        if (original && !original.is_user && getSettings().enabled) canonFloor(original, phoneBook().book);
         setTimeout(() => {
             if (!original || !stillLive(original, swipe)) return;
             autoImages(Number(mesId));
