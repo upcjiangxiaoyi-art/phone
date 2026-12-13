@@ -53,14 +53,28 @@ function visibleStory(src, target, userName, current = false) {
     });
 }
 
+// 每楼只留最近一次的可见文本，跟随楼层对象回收。缓存不含世界书命中结果，酒馆仍按本次上下文触发。
+// 没有手机标签的普通叙事不受收件人影响。有手机的楼层必须按人设、应用、收件人和单聊/群聊隔离。
+const scanCache = new WeakMap();
+function scanText(message, target, userName, scope) {
+    const text = message.mes;
+    const cached = scanCache.get(message);
+    if (cached && cached.text === text && (cached.scope === null || cached.scope === scope)) return cached.value;
+    const hasPhone = mayHaveBlocks(text);
+    const value = stripImageUrls(hasPhone ? visibleStory(text, target, userName) : text);
+    scanCache.set(message, { text, scope: hasPhone ? scope : null, value });
+    return value;
+}
+
 async function collectWorldInfo(ctx, upto, fields, target) {
     if (typeof ctx.getWorldInfoPrompt !== 'function') return '';
     try {
-        const scan = ctx.chat
-            .slice(0, upto + 1)
-            .filter((m) => m && !m.is_system)
-            .map((m) => stripImageUrls(visibleStory(m.mes, target, ctx.name1)))
-            .reverse();
+        const scope = JSON.stringify([ctx.name1, target?.app, target?.contact, target?.group, target && isFeedBlock(target)]);
+        const scan = [];
+        for (let i = Math.min(upto, ctx.chat.length - 1); i >= 0; i--) {
+            const message = ctx.chat[i];
+            if (message && !message.is_system) scan.push(scanText(message, target, ctx.name1, scope));
+        }
         const result = await ctx.getWorldInfoPrompt(scan, ctx.maxContext, true, {
             personaDescription: fields.persona ?? '',
             characterDescription: fields.description ?? '',

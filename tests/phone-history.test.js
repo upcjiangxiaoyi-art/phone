@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    RELATION_MARKS as R, buildPhoneBlock, deliveredLines, feedExclusions, findPhoneBlocks, knownContacts,
+    RELATION_MARKS as R, buildPhoneBlock, deliveredLines, feedExclusions, findPhoneBlocks, floorSummary, knownContacts,
     markUndelivered, parseLines, parseReply, relationAt, settleMine,
 } from '../src/parser.js';
 import { buildMessages, buildFeedMessages } from '../src/prompt.js';
@@ -175,4 +175,67 @@ test('草稿只在确认后消费，切换分支时取消，发送期间新输�
     current.check();
     current.clear();
     assert.equal(box.value, '');
+});
+
+test('同一楼的通讯录和关系共用解析，换人设、换正文要失效，别人的手机不能泄露发言人', () => {
+    const m = floor(dm('小号', '我：在吗\n甲：在\n甲：怎么啦').replace('owner="user"', 'owner="主角"')
+        + dm('朋友群', '甲：早', '微信', ['甲', '乙']) + feed);
+    const first = floorSummary(m, '主角');
+    assert.equal(floorSummary(m, '主角'), first);
+    assert.deepEqual(first.cast.map(c => [c.contact, c.declared, c.speakers]), [
+        ['小号', false, ['甲']], ['朋友群', true, ['甲']],
+    ]);
+    const other = floorSummary(m, '路人');
+    assert.deepEqual(other.cast[0].speakers, []);
+    assert.deepEqual(knownContacts([m], '路人').map(item => item.contact), ['朋友群']);
+    m.mes = dm('小号', '乙：新分支');
+    assert.deepEqual(floorSummary(m, '路人').cast[0].speakers, ['乙']);
+    m.mes = '删掉了手机';
+    assert.deepEqual(floorSummary(m, '路人').cast, []);
+});
+
+test('世界书逐楼复用，仍按当前分支、顺序、人设、应用和收件人重新触发', async t => {
+    const old = floor(dm('甲', '甲：甲的私聊').replace('owner="user"', 'owner="主角"')
+        + dm('乙', '乙：乙的私聊') + dm('甲', '甲：另一个应用', 'QQ') + dm('甲', '乙：同名群', '微信', ['乙']));
+    const last = floor(dm('甲', '我：早') + dm('乙', '我：午安') + dm('甲', '我：晚上好', 'QQ')
+        + dm('甲', '我：群里好', '微信', ['乙']) + feed);
+    const ctx = setup(t, [old, floor('原始剧情'), { mes: '系统内容', is_system: true }, last]);
+    let calls = 0;
+    ctx.getWorldInfoPrompt = async scan => {
+        ctx.scan = scan.slice();
+        scan.pop(); // 酒馆可修改传入的数组
+        return { worldInfoString: '世界书命中' + (++calls) };
+    };
+    const ask = async i => (await buildMessages(ctx.chat.length - 1, i)).messages[0].content;
+    assert.match(await ask(0), /世界书命中1/);
+    const initial = ctx.scan;
+    assert.equal(initial.length, 3);
+    assert.match(initial[2], /甲的私聊/);
+    assert.doesNotMatch(initial[2], /乙的私聊|另一个应用|同名群/);
+    assert.match(await ask(0), /世界书命中2/);
+    assert.deepEqual(ctx.scan, initial);
+    await ask(1);
+    assert.match(ctx.scan[2], /乙的私聊/);
+    assert.doesNotMatch(ctx.scan[2], /甲的私聊/);
+    await ask(2);
+    assert.match(ctx.scan[2], /另一个应用/);
+    assert.doesNotMatch(ctx.scan[2], /甲的私聊/);
+    await ask(3);
+    assert.match(ctx.scan[2], /同名群/);
+    assert.doesNotMatch(ctx.scan[2], /甲的私聊/);
+    await buildFeedMessages(3, 4, 0);
+    assert.doesNotMatch(ctx.scan.join(''), /甲的私聊|乙的私聊|另一个应用|同名群/);
+    await ask(0);
+    ctx.name1 = '其他人';
+    await ask(0);
+    assert.doesNotMatch(ctx.scan[2], /甲的私聊/);
+    old.mes = dm('甲', '甲：换了一条回复');
+    ctx.chat[1].mes = '编辑后的剧情';
+    await ask(0);
+    assert.equal(ctx.scan[1], '编辑后的剧情');
+    assert.match(ctx.scan[2], /换了一条回复/);
+    ctx.chat.shift();
+    await ask(0);
+    assert.equal(ctx.scan.length, 2);
+    assert.equal(ctx.scan[1], '编辑后的剧情');
 });

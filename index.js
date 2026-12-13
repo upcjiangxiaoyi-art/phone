@@ -9,11 +9,11 @@ import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, 
 import { addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
-    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isMine, isUserOwner, knownContacts,
-    canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers, stripWrappers,
+    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, knownContacts,
+    floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, sanitizeText, setCardState, setImageDesc, participants, settleMine, settleRelationReply, splitMembers, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
-import { blockState, refreshPanel, renderAll, renderFloor, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
 import { blockImages, imageTarget, locateImage, writeImage } from './src/image-slots.js';
 import { autoPicks, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
@@ -109,16 +109,28 @@ function fillStickers(text) {
     }).join('\n');
 }
 
-/** 这个对话里"我"发的、还没有图的 [图片：…] [表情包：…]：开始画。from 是从第几张图算起（前面的是以前发的）。 */
+/** 同一轮里，同步命中的表情包随本楼一次存好。异步生图各自完成、校验分支、存档。 */
+function requestImages(message, jobs, withReply = false) {
+    const batch = { panels: new Set(), changed: false };
+    for (const { index, desc, slot } of jobs) requestImage(message, index, desc, slot, batch);
+    // 手机回复马上会 release 并保存整楼，不再重复刷一次。
+    if (withReply) return;
+    for (const index of batch.panels) refreshPanel(message, index);
+    if (batch.changed) saveChanges(message);
+}
+
+/** 只取“我”刚发出、尚未有图的消息。 */
+function mineJobs(block, from = 0) {
+    const { name1 } = getContext();
+    if (!block || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, name1)) return [];
+    return blockImages(block).flatMap((image, slot) =>
+        slot >= from && !image.url && (image.sender === ME || image.sender === name1)
+            ? [{ index: block.index, desc: image.desc, slot }] : []);
+}
+
 function drawMine(message, blockIndex, from = 0) {
     if (!getSettings().enabled || !getSettings().imageEnabled) return;
-    const ctx = getContext();
-    const block = findPhoneBlocks(message?.mes ?? '')[blockIndex];
-    if (!block || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, ctx.name1)) return;
-    blockImages(block).forEach((image, slot) => {
-        if (slot < from || image.url || (image.sender !== ME && image.sender !== ctx.name1)) return;
-        requestImage(message, blockIndex, image.desc, slot);
-    });
+    requestImages(message, mineJobs(findPhoneBlocks(message.mes)[blockIndex], from));
 }
 
 /** user 刚发出去的一楼（放进输入框、自己接着写了正文再发的那种）：里面"我"写的图片、表情包开始画。 */
@@ -126,7 +138,8 @@ function drawSent(mesId) {
     const ctx = getContext();
     const message = ctx.chat[mesId];
     if (!message?.is_user || mesId !== ctx.chat.length - 1 || !mayHaveBlocks(message.mes)) return;
-    for (const block of findPhoneBlocks(message.mes)) drawMine(message, block.index);
+    if (!getSettings().enabled || !getSettings().imageEnabled) return;
+    requestImages(message, findPhoneBlocks(message.mes).flatMap(block => mineJobs(block)));
 }
 
 /**
@@ -143,7 +156,7 @@ async function describePhoto(url) {
     return desc;
 }
 
-async function requestImage(message, blockIndex, desc, slot) {
+async function requestImage(message, blockIndex, desc, slot, batch = null) {
     const ref = imageTarget(message, blockIndex, desc, slot);
     if (!ref || !getSettings().enabled || !getSettings().imageEnabled) return;
     const st = blockState(message, blockIndex);
@@ -151,7 +164,6 @@ async function requestImage(message, blockIndex, desc, slot) {
     const controller = new AbortController();
     controllers.add(controller);
     st.images.set(ref.at, { pending: true, controller });
-    refreshPanel(message, blockIndex);
     try {
         const sender = ref.image.sender === ME ? getContext().name1 : ref.image.sender;
         const sticker = !!ref.image.sticker;
@@ -160,6 +172,10 @@ async function requestImage(message, blockIndex, desc, slot) {
         const cached = sticker ? knownSticker(desc) : '';
         let url = cached && cached !== ref.image.url ? cached : '';
         if (!url) {
+            if (batch) batch.panels.add(blockIndex);
+            else refreshPanel(message, blockIndex);
+            // 只有 await 之前同步拿到的图能参加这一批。
+            batch = null;
             if (sticker && cached) {
                 getSettings().stickerBook = forgetSticker(getSettings().stickerBook, desc);
             }
@@ -170,9 +186,9 @@ async function requestImage(message, blockIndex, desc, slot) {
         }
         if (controller.signal.aborted || !getContext().chat.includes(message)) return;
         // 等图的时候正文多半变过（接着聊了几句、评论了、别的图先好了）：重新找这张图，找得到就写
-        const spot = locateImage(message, ref);
-        const next = spot.reason ? null : writeImage(message, ref, url);
-        if (next === null && spot.reason !== 'filled') {
+        const next = writeImage(message, ref, url);
+        const spot = next === null ? locateImage(message, ref) : null;
+        if (spot && spot.reason !== 'filled') {
             console.warn(LOG, '图生成好了但写不回去', { reason: spot.reason ?? 'write', ref, swipe: message.swipe_id, blocks: findPhoneBlocks(message.mes).map((b) => ({ app: b.app, owner: b.owner, contact: b.contact, images: blockImages(b) })) });
             throw new Error(spot.reason === 'branch' ? '这一楼已经换成另一条回复了（重 roll 或滑走了），这张图没放进去'
                 : '正文里找不到这张图的描述了（被编辑或删掉了），这张图没放进去');
@@ -180,8 +196,13 @@ async function requestImage(message, blockIndex, desc, slot) {
         // 已经有图了（比如同一张点了两次）：不重复写，也不算失败
         if (next !== null) commit(message, next);
         st.images.delete(ref.at);
-        refreshPanel(message, blockIndex);
-        await saveChanges(message);
+        if (batch) {
+            batch.panels.add(blockIndex);
+            if (next !== null) batch.changed = true;
+        } else {
+            refreshPanel(message, blockIndex);
+            if (next !== null) await saveChanges(message);
+        }
     } catch (err) {
         if (controller.signal.aborted) return;
         const text = String(err?.message ?? err);
@@ -218,6 +239,7 @@ function autoImages(mesId) {
     if (!message || message.is_user || message.is_system || mesId !== ctx.chat.length - 1) return;
     let tried = autoTried.get(message);
     if (!tried) autoTried.set(message, (tried = new Set()));
+    const jobs = [];
     const max = Math.round(Number(settings.autoImageMax));
     let left = Number.isFinite(max) ? Math.min(AUTO_IMAGES_LIMIT, Math.max(1, max)) : 3;
     for (const block of findPhoneBlocks(message.mes)) {
@@ -235,9 +257,10 @@ function autoImages(mesId) {
             if (tried.has(key)) continue;
             tried.add(key);
             if (!free) left--;
-            requestImage(message, block.index, image.desc, slot);
+            jobs.push({ index: block.index, desc: image.desc, slot });
         }
     }
+    requestImages(message, jobs);
 }
 
 async function zoomImage(src, desc, caption = '') {
@@ -275,10 +298,10 @@ async function requestReply(message, blockIndex, earlierSave) {
     refreshPanel(message, blockIndex);
 
     let frame = 0;
+    let latest = '';
     let written = false;
     let renamed = null;
     let withPhotos = false;
-    let photos = [];
     const release = () => {
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
@@ -307,10 +330,12 @@ async function requestReply(message, blockIndex, earlierSave) {
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
-                st.preview = parseReply(full, { ...replyOptions, partial: true }).lines;
+                latest = full;
                 frame ||= requestAnimationFrame(() => {
                     frame = 0;
-                    if (st.pending === controller) refreshPanel(message, blockIndex);
+                    if (st.pending !== controller || controller.signal.aborted || !stillLive(message, swipe)) return;
+                    st.preview = parseReply(latest, { ...replyOptions, partial: true }).lines;
+                    refreshPreview(message, blockIndex);
                 });
             },
         });
@@ -346,8 +371,9 @@ async function requestReply(message, blockIndex, earlierSave) {
         if (getSettings().imageEnabled) {
             const before = blockImages(target).length;
             const fresh = reply.filter(l => l.image);
-            photos = autoPicks(fresh.map(l => l.image), (d) => !!knownSticker(d, { deep: false }))
+            const photos = autoPicks(fresh.map(l => l.image), (d) => !!knownSticker(d, { deep: false }))
                 .map((i) => ({ index: target.index, desc: fresh[i].image.desc, slot: before + i }));
+            requestImages(message, photos, true);
         }
     } catch (err) {
         if (err?.name !== 'AbortError') {
@@ -360,7 +386,6 @@ async function requestReply(message, blockIndex, earlierSave) {
     }
 
     if (renamed) await setStoryNick(renamed.name, renamed.nick);
-    for (const photo of photos) requestImage(message, photo.index, photo.desc, photo.slot);
     if (written) {
         await earlierSave;
         if (getContext().chat.includes(message)) await saveChanges(message);
@@ -666,6 +691,7 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
     refreshPanel(message, blockIndex);
 
     let frame = 0;
+    let latest = '';
     let written = false;
     let withPhotos = false;
     const release = () => {
@@ -694,10 +720,12 @@ async function requestFeedReply(message, blockIndex, postIndex, earlierSave) {
         const raw = await generate(messages, {
             signal: controller.signal,
             onText: (full) => {
-                st.preview = parseFeedReply(full, { ...options, partial: true }).comments;
+                latest = full;
                 frame ||= requestAnimationFrame(() => {
                     frame = 0;
-                    if (st.pending === controller) refreshPanel(message, blockIndex);
+                    if (st.pending !== controller || controller.signal.aborted || !stillLive(message, swipe)) return;
+                    st.preview = parseFeedReply(latest, { ...options, partial: true }).comments;
+                    refreshPreview(message, blockIndex);
                 });
             },
         });
@@ -1285,13 +1313,24 @@ function canonFloor(message, book) {
 }
 
 /** 整段聊天过一遍（打开聊天、通讯录改了的时候）：有改动就存一次。 */
-function canonChat() {
+function canonChat(changed) {
     if (!getSettings().enabled) return false;
     const { book } = phoneBook();
     if (!book.some((entry) => cleanName(entry.nick) || cleanName(entry.remark) || entry.was.length)) return false;
     let touched = null;
-    for (const message of getContext().chat) {
-        if (canonFloor(message, book)) touched = message;
+    const ctx = getContext();
+    const resolved = new Map();
+    for (const message of ctx.chat) {
+        const { cast } = floorSummary(message, ctx.name1);
+        const needsChange = cast.some(({ contact, declared }) => {
+            if (declared) return false;
+            if (!resolved.has(contact)) resolved.set(contact, realName(book, contact));
+            return resolved.get(contact) !== contact;
+        });
+        if (needsChange && canonFloor(message, book)) {
+            touched = message;
+            changed?.add(message);
+        }
     }
     if (touched) saveChanges(touched);
     return !!touched;
@@ -1306,21 +1345,17 @@ function phoneCast() {
     const people = new Map();
     const groups = new Set();
     for (const message of ctx.chat) {
-        if (!message || message.is_system || !mayHaveBlocks(message.mes)) continue;
-        for (const block of findPhoneBlocks(message.mes)) {
-            if (block.screen || isFeedBlock(block) || !block.contact) continue;
-            if (block.members.length) {
-                groups.add(block.contact);
+        if (!message || message.is_system) continue;
+        for (const { contact, declared, app, speakers } of floorSummary(message, ctx.name1).cast) {
+            if (declared) {
+                groups.add(contact);
                 continue;
             }
-            const seen = people.get(block.contact) ?? { apps: new Set(), speakers: new Set() };
-            people.delete(block.contact);
-            people.set(block.contact, seen);
-            seen.apps.add(block.app);
-            if (!isUserOwner(block.owner, ctx.name1)) continue;
-            for (const line of parseLines(block.body)) {
-                if (line.type === 'msg' && !isMine(line, block, ctx.name1)) seen.speakers.add(line.sender);
-            }
+            const seen = people.get(contact) ?? { apps: new Set(), speakers: new Set() };
+            people.delete(contact);
+            people.set(contact, seen);
+            seen.apps.add(app);
+            for (const sender of speakers) seen.speakers.add(sender);
         }
     }
     return { people, groups };
@@ -1339,16 +1374,19 @@ function learnAliases({ only = null, fresh = false } = {}) {
     const scope = lookScope();
     if (!settings.enabled || scope.kind === 'none') return [];
     const ctx = getContext();
-    const { people, groups } = phoneCast();
     const cards = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
+    // 本名不可能被认作别名。常见的空通讯录单人卡，收到一楼不必回翻整段聊天。
+    if (only && only.every(name => name === ME || name === ctx.name1 || cards.includes(name))) return [];
+    const { people, groups } = phoneCast();
     const known = [...cards.filter(Boolean), ...groups, ctx.name1].filter(Boolean);
     const learned = [];
+    const currentBook = phoneBook().book;
     let list = null;
     for (const [alias, seen] of people) {
         if (only && !only.includes(alias)) continue;
-        const book = list ?? phoneBook().book;
+        const book = list ?? currentBook;
         const found = aliasOwner(book, alias, { speakers: [...seen.speakers], known });
         if (!found || found.name === ctx.name1) continue;
         // 只凭"样子像"认的：得是在 TA 聊过的 app 里（短信里的一串号码不算）
@@ -1373,8 +1411,8 @@ function learnFloor(message) {
     try {
         if (!getSettings().enabled || !mayHaveBlocks(message?.mes)) return [];
         const { book } = phoneBook();
-        const only = findPhoneBlocks(message.mes)
-            .filter((block) => !block.screen && !isFeedBlock(block) && block.contact && !block.members.length && !findContact(book, block.contact))
+        const only = floorSummary(message, getContext().name1).cast
+            .filter((block) => !block.declared && !findContact(book, block.contact))
             .map((block) => block.contact);
         return only.length ? learnAliases({ only, fresh: true }) : [];
     } catch (err) {
@@ -1433,9 +1471,10 @@ function bindEvents() {
         syncBookPrompt();
         refreshContactsList();
         // 新填的网名、备注在旧楼的标签里被当成人名写过：换回本名
-        canonChat();
-        // 只重画手机面板：整楼重排会把楼里别的扩展画的东西（状态栏之类）冲成代码
-        if (getSettings().enabled) repaintPanels();
+        const changed = new Set();
+        canonChat(changed);
+        // 只更新名字变化的面板，保留输入框和其他扩展的内容。
+        if (getSettings().enabled) repaintContacts(changed);
     });
     eventSource.on(ev.MORE_MESSAGES_LOADED, () => renderAll());
     eventSource.on(ev.CHARACTER_MESSAGE_RENDERED, rerender);

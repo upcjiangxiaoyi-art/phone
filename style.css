@@ -192,6 +192,12 @@
     cursor: zoom-in;
 }
 
+/* 浏览器靠近视口才取图，载入前先给照片留位。实际大小仍按原图比例。 */
+.stphone .stphone-photo img.stphone-loading {
+    width: 12em;
+    aspect-ratio: auto 1;
+}
+
 .stphone .stphone-photo--empty {
     max-width: 16em;
     padding: 0.5em 0.7em;

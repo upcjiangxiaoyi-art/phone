@@ -14,6 +14,21 @@ export function findSticker(book, desc) {
     return isLocalImageUrl(url) ? url : '';
 }
 
+// 每楼只记带本地地址的表情包，不复制整段聊天。编辑和切换分支后按正文失效。
+const stickersByFloor = new WeakMap();
+const noStickers = [];
+function floorStickers(message) {
+    const text = message?.mes;
+    if (!text) return noStickers;
+    const cached = stickersByFloor.get(message);
+    if (cached?.text === text) return cached.items;
+    const items = mayHaveBlocks(text) ? findImages(text)
+        .filter(t => t.sticker && isLocalImageUrl(t.url))
+        .map(t => ({ key: stickerKey(t.desc), url: t.url })) : noStickers;
+    stickersByFloor.set(message, { text, items });
+    return items;
+}
+
 /**
  * 这段聊天里发过的同一个表情包（库被清过、或者是别的设备上生成的，聊天记录里还有）。
  * 从最近的楼往前找。
@@ -22,10 +37,7 @@ export function findStickerInChat(chat, desc) {
     const key = stickerKey(desc);
     if (!key || !Array.isArray(chat)) return '';
     for (let i = chat.length - 1; i >= 0; i--) {
-        const text = chat[i]?.mes;
-        if (!mayHaveBlocks(text)) continue;
-        const hit = findImages(text).find((t) => t.sticker && stickerKey(t.desc) === key && isLocalImageUrl(t.url));
-        if (hit) return hit.url;
+        for (const item of floorStickers(chat[i])) if (item.key === key) return item.url;
     }
     return '';
 }

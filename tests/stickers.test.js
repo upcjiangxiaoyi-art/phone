@@ -76,3 +76,20 @@ test('表情包的提示词用表情包的画风；描述里点了名字的才�
     assert.equal(composeImagePrompt('流泪猫猫头', { sender: '', style: '表情包贴纸：Q版', looks }), '流泪猫猫头\n表情包贴纸：Q版');
     assert.equal(composeImagePrompt('斯长留比心', { sender: '', style: '表情包贴纸：Q版', looks }), '斯长留比心\n斯长留的长相：黑色碎发\n表情包贴纸：Q版');
 });
+
+test('旧楼表情包按当前正文查找，改文、删除、换分支后不再复用旧地址', () => {
+    const line = n => chat('甲：' + formatImage('小猫', U(n), true));
+    const first = { mes: line(1) };
+    const last = { mes: '普通正文' };
+    const log = [first, last];
+    const get = () => findStickerInChat(log, '小猫');
+    assert.equal(get(), U(1));
+    last.mes = line(2);
+    assert.equal(get(), U(2));
+    last.mes = line(3);
+    assert.equal(get(), U(3));
+    log.pop();
+    assert.equal(get(), U(1));
+    first.mes = chat('甲：[表情包：小猫]');
+    assert.equal(get(), '');
+});

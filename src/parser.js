@@ -385,23 +385,37 @@ export function participants(block, lines, userName) {
 
 // 只缓存每楼解析结果。按当前 chat 的顺序读取，所以删楼、编辑、切卡、切 swipe 都不用维护另一份存档。
 const floorCache = new WeakMap();
-function indexedFloor(message, userName) {
+const emptyFloor = { entries: [], cast: [] };
+
+/** 通讯录与好友关系共用解析。带成员名单的群、别人手机上的联系人也能辅助认名，但不计入自己的好友关系。 */
+export function floorSummary(message, userName) {
     const text = message?.mes;
-    if (!text || typeof text !== 'string') return [];
+    if (!text || typeof text !== 'string') return emptyFloor;
     const cached = floorCache.get(message);
-    if (cached?.text === text && cached.userName === userName) return cached.entries;
-    const entries = [];
+    if (cached?.text === text && cached.userName === userName) return cached;
+    const summary = { text, userName, ...emptyFloor };
     if (mayHaveBlocks(text)) {
+        summary.entries = [];
+        summary.cast = [];
         for (const block of findPhoneBlocks(text)) {
-            if (block.screen || isFeedBlock(block) || !block.contact || !isUserOwner(block.owner, userName)) continue;
-            const lines = parseLines(block.body);
-            const { group, members } = participants(block, lines, userName);
+            if (block.screen || isFeedBlock(block) || !block.contact) continue;
+            const { contact, app, index } = block;
+            const declared = block.members.length > 0;
+            const own = isUserOwner(block.owner, userName);
+            const lines = own ? parseLines(block.body) : [];
+            const { group, members, speakers } = participants(block, lines, userName);
+            summary.cast.push({ contact, app, declared, speakers });
+            if (!own) continue;
             const events = group ? [] : lines.filter(l => l.type === 'note' && parseRelation(l.text));
-            entries.push({ contact: block.contact, app: block.app, index: block.index, group, members, events });
+            summary.entries.push({ contact, app, index, group, members, events });
         }
     }
-    floorCache.set(message, { text, userName, entries });
-    return entries;
+    floorCache.set(message, summary);
+    return summary;
+}
+
+function indexedFloor(message, userName) {
+    return floorSummary(message, userName).entries;
 }
 
 /** 同一应用、同一个人的关系追溯至当前分支开头。指定楼层和块之后的事件不提前生效。 */

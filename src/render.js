@@ -70,6 +70,17 @@ function isLatestFloor(mesId) {
     return mesId === getContext().chat.length - 1;
 }
 
+// 同一个表情包可以出现多次，每个位置各复用一个已有的节点。
+function imagePool(body, selector) {
+    const pool = new Map();
+    for (const img of body.querySelectorAll(selector)) {
+        const key = img.getAttribute('src');
+        if (!pool.has(key)) pool.set(key, []);
+        pool.get(key).push(img);
+    }
+    return pool;
+}
+
 /**
  * 图片消息的气泡。有本地地址就显示图；没有就显示描述卡片，
  * 开了生图时点一下卡片可以（重新）生成。
@@ -100,19 +111,19 @@ function imageBubble(line, images) {
         card();
         return box;
     }
-    let img = pool?.get(url);
-    if (img) {
-        pool.delete(url);
-    } else {
-        img = el('img');
-        img.alt = desc;
-        img.title = desc;
+    let img = pool?.get(url)?.pop();
+    if (!img) {
+        img = el('img', 'stphone-loading');
+        img.loading = 'lazy';
         img.decoding = 'async';
         img.src = url;
     }
+    img.alt = desc;
+    img.title = desc;
     // 图片文件没了（或者地址是 AI 自己编的）就退回描述卡片
     img.onerror = card;
     img.onload = () => {
+        img.classList.remove('stphone-loading');
         // 聊天里图片加载出来要跟着滚到底；朋友圈和屏幕是从上往下看的，不动
         const body = box.closest('.stphone:not(.stphone--feed):not(.stphone--screen) .stphone-body');
         if (body && body.scrollHeight - body.scrollTop - body.clientHeight < img.clientHeight + 80) scrollToEnd(body);
@@ -221,16 +232,40 @@ export function isGroup(block, lines, userName) {
     return block.members.length > 0 || roster(block, lines, userName).length > 1;
 }
 
-/**
- * 这块手机上名字显示成什么：通讯录里有备注、网名的显示备注 / 网名，正文里写的还是本名。
- * 别人的手机上看不到 user 起的备注。
- */
-function nameShower(block, userName) {
+// 只记录真正显示过的名字（含群聊里的 @ 和朋友圈评论），改备注时不碰无关面板。
+const panelNames = new WeakMap();
+
+function nameShower(block, userName, root = null) {
+    const options = { ...phoneBook(), own: isUserOwner(block.owner, userName) };
+    const seen = new Map();
+    if (root) panelNames.set(root, { seen, own: options.own, contact: block.contact, userName });
+    return (name) => {
+        if (!seen.has(name)) seen.set(name, shownName(name, options));
+        return seen.get(name);
+    };
+}
+
+function shownName(name, options) {
+    if (!options.book.length && !options.myNick) return name;
+    return displayName(name, options) || name;
+}
+
+export function repaintContacts(changed) {
+    const ctx = getContext();
     const book = phoneBook();
-    const options = { ...book, own: isUserOwner(block.owner, userName) };
-    // 通讯录是空的、user 也没起网名：省掉一层查找
-    if (!book.book.length && !book.myNick) return (name) => name;
-    return (name) => displayName(name, options) || name;
+    const views = [{ ...book, own: false }, { ...book, own: true }];
+    for (const root of document.querySelectorAll('#chat .mes[mesid] .stphone[data-block]')) {
+        const previous = panelNames.get(root);
+        if (!previous) continue;
+        const message = ctx.chat[Number(root.closest('.mes').getAttribute('mesid'))];
+        if (!message) continue;
+        const options = views[Number(previous.own)];
+        const index = Number(root.dataset.block);
+        const renamed = changed.has(message) && previous.contact !== findPhoneBlocks(message.mes)[index]?.contact;
+        if (renamed || previous.userName !== ctx.name1 || [...previous.seen].some(([name, value]) => shownName(name, options) !== value)) {
+            refreshPanel(message, index);
+        }
+    }
 }
 
 /** 普通文字气泡；消息里的 @某人 单独包一层，点到 user 的再加一个类。 */
@@ -348,6 +383,60 @@ function typingRow() {
     return row;
 }
 
+// 流式片段只更新末尾。完整重画（例如图片返回、改备注）会换掉这个面板的预览位置。
+const previews = new WeakMap();
+
+export function refreshPreview(message, index) {
+    const ctx = getContext();
+    if (ctx.chat.at(-1) !== message) return;
+    const root = mesElement(ctx.chat.length - 1)?.querySelector(`.stphone[data-block="${index}"]`);
+    const view = previews.get(root);
+    const st = blockState(message, index);
+    if (!st.pending || st.pending.signal.aborted) return;
+    if (view?.controller === st.pending && view.text === message.mes && view.user === ctx.name1 && view.update(st.preview)) return;
+    refreshPanel(message, index);
+}
+
+// 模型有时会回退、改写已输出的行。保留相同的前缀，时间标签与气泡一起增删。
+function chatPreview(body, block, user, baseNames, names, showNames, show, lastShown) {
+    const rows = [];
+    const typing = typingRow();
+    return (lines, initial = false) => {
+        const rosterNow = [...new Set([...baseNames, ...roster(block, lines, user)])];
+        if (names.length !== rosterNow.length || names.some((n, i) => n !== rosterNow[i])) return false;
+        const stick = !initial && body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+        let i = 0;
+        for (; i < lines.length && i < rows.length; i++) {
+            const next = lines[i];
+            const prev = rows[i].line;
+            if (next.sender !== prev.sender || next.time !== prev.time) break;
+            const row = rows[i].nodes.at(-1);
+            if (next.text !== prev.text) {
+                if (prev.card || next.card || prev.image || next.image) break;
+                const bubble = row.querySelector('.stphone-bubble');
+                if (prev.text.includes('@') || next.text.includes('@')) {
+                    const replacement = textBubble(next.text, names, user, show);
+                    if (next.time) replacement.title = next.time;
+                    bubble.replaceWith(replacement);
+                } else bubble.textContent = next.text;
+            }
+            if (next.open !== prev.open) row.classList.toggle('stphone-row--open', !!next.open);
+            rows[i].line = next;
+        }
+        for (const old of rows.splice(i)) for (const node of old.nodes) node.remove();
+        for (; i < lines.length; i++) {
+            const line = lines[i];
+            const built = buildRows([line], block, user, { showNames, names, show, lastShown: rows.at(-1)?.lastShown ?? lastShown });
+            rows.push({ line, nodes: [...built.frag.childNodes], lastShown: built.lastShown });
+            body.insertBefore(built.frag, typing.parentNode ? typing : null);
+        }
+        if (lines.some(l => l.open)) typing.remove();
+        else if (!typing.parentNode) body.append(typing);
+        if (stick) scrollToEnd(body);
+        return true;
+    };
+}
+
 /** 重画消息区和状态，输入框不动（不丢焦点）。 */
 function paintPanel(root, mesId, message, block) {
     if (root.classList.contains('stphone--screen')) {
@@ -361,16 +450,16 @@ function paintPanel(root, mesId, message, block) {
     const ctx = getContext();
     const st = blockState(message, block.index);
     const lines = parseLines(block.body);
-    const others = new Set(lines.concat(st.preview).filter((l) => l.type === 'msg' && !isMine(l, block, ctx.name1)).map((l) => l.sender));
-    const group = isGroup(block, lines.concat(st.preview), ctx.name1);
-    const showNames = group || (others.size === 1 && block.contact && !others.has(block.contact));
-    const names = roster(block, lines.concat(st.preview), ctx.name1);
+    const baseNames = roster(block, lines, ctx.name1);
+    const names = st.preview.length ? [...new Set([...baseNames, ...roster(block, st.preview, ctx.name1)])] : baseNames;
+    const group = block.members.length > 0 || names.length > 1;
+    const showNames = group || (names.length === 1 && block.contact && !names.includes(block.contact));
     root.classList.toggle('stphone--group', group);
 
     const body = root.querySelector('.stphone-body');
     const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
     // 已经加载过的图片节点留着复用，重画时不闪
-    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
+    const pool = imagePool(body, '.stphone-photo img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     // 只有还能回复的面板（最新一楼、user 自己的手机）才能收款、拆红包
     const actionable = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
@@ -379,15 +468,10 @@ function paintPanel(root, mesId, message, block) {
     if (!actionable || group) st.relation = null;
     else if (!st.pending || !st.relation) st.relation = relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
     const relation = st.relation;
-    const show = nameShower(block, ctx.name1);
+    const show = nameShower(block, ctx.name1, root);
     const main = buildRows(lines, block, ctx.name1, { showNames, lastShown: null, images, actionable, names, voices: st.voices, relation, show });
     const children = [main.frag];
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
-    if (st.pending) {
-        const preview = buildRows(st.preview, block, ctx.name1, { showNames, lastShown: main.lastShown, names, show });
-        children.push(preview.frag);
-        if (!st.preview.some((l) => l.open)) children.push(typingRow());
-    }
     // 发出去了，对方还没开始回：这会儿接着发就是连发
     if (st.waiting && !st.pending) {
         const wait = el('div', 'stphone-waiting');
@@ -407,6 +491,11 @@ function paintPanel(root, mesId, message, block) {
         children.push(err);
     }
     body.replaceChildren(...children);
+    if (st.pending) {
+        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, main.lastShown);
+        previews.set(root, { text: message.mes, user: ctx.name1, controller: st.pending, update });
+        update(st.preview, true);
+    } else previews.delete(root);
 
     root.classList.toggle('stphone--busy', !!st.pending);
     root.classList.toggle('stphone--waiting', !!st.waiting && !st.pending);
@@ -932,6 +1021,7 @@ function avatarNode(name, mine, pool) {
     if (!img) {
         img = el('img');
         img.alt = '';
+        img.loading = 'lazy';
         img.decoding = 'async';
         img.src = url;
     }
@@ -951,18 +1041,13 @@ function paintFeed(root, mesId, message, block) {
     const live = !!root.dataset.canReply && !root.classList.contains('stphone--frozen');
     const body = root.querySelector('.stphone-body');
     // 已经加载过的图片和头像留着复用，重画时不闪
-    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
-    const faces = new Map();
-    for (const img of body.querySelectorAll('.stphone-avatar img')) {
-        const key = img.getAttribute('src');
-        if (faces.has(key)) faces.get(key).push(img);
-        else faces.set(key, [img]);
-    }
+    const pool = imagePool(body, '.stphone-photo img');
+    const faces = imagePool(body, '.stphone-avatar img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const isMe = (name) => name === ME || name === ctx.name1;
     const real = (name) => (name === ME ? ctx.name1 || ME : name);
     // 显示成备注 / 网名；头像还是按本名找
-    const shower = nameShower(block, ctx.name1);
+    const shower = nameShower(block, ctx.name1, root);
     const show = (name) => shower(real(name));
     const who = (name) => el('span', 'stphone-post-who', show(name));
     const commentNode = (c, { replyable }) => {
@@ -978,6 +1063,7 @@ function paintFeed(root, mesId, message, block) {
         return row;
     };
 
+    previews.delete(root);
     const nodes = posts.map((post) => {
         const item = el('div', 'stphone-post');
         item.dataset.post = String(post.index);
@@ -1013,7 +1099,6 @@ function paintFeed(root, mesId, message, block) {
             if (post.likes.length) social.append(el('div', 'stphone-post-likes', `♡ ${post.likes.map(show).join('，')}`));
             for (const c of post.comments) social.append(commentNode(c, { replyable: live }));
             if (busy) {
-                for (const c of st.preview) social.append(commentNode(c, { replyable: false }));
                 const wait = el('div', 'stphone-post-wait stphone-typing');
                 const dots = el('span', 'stphone-bubble');
                 dots.append(el('i'), el('i'), el('i'));
@@ -1021,6 +1106,26 @@ function paintFeed(root, mesId, message, block) {
                 stop.type = 'button';
                 wait.append(dots, stop);
                 social.append(wait);
+                const rows = [];
+                const update = comments => {
+                    let i = 0;
+                    while (i < rows.length && i < comments.length) {
+                        const { sender, to, text, open } = rows[i].comment;
+                        const next = comments[i];
+                        if (next.sender !== sender || next.to !== to || next.text !== text || next.open !== open) break;
+                        i++;
+                    }
+                    for (const row of rows.splice(i)) row.node.remove();
+                    for (; i < comments.length; i++) {
+                        const comment = comments[i];
+                        const node = commentNode(comment, { replyable: false });
+                        wait.before(node);
+                        rows.push({ comment, node });
+                    }
+                    return true;
+                };
+                previews.set(root, { text: message.mes, user: ctx.name1, controller: st.pending, update });
+                update(st.preview);
             }
             main.append(social);
         }
@@ -1170,13 +1275,8 @@ function paintScreen(root, message, block) {
     const st = blockState(message, block.index);
     const body = root.querySelector('.stphone-body');
     // 已经加载过的图片和头像留着复用，重画时不闪
-    const pool = new Map([...body.querySelectorAll('.stphone-photo img')].map((img) => [img.getAttribute('src'), img]));
-    const faces = new Map();
-    for (const img of body.querySelectorAll('.stphone-avatar img')) {
-        const key = img.getAttribute('src');
-        if (faces.has(key)) faces.get(key).push(img);
-        else faces.set(key, [img]);
-    }
+    const pool = imagePool(body, '.stphone-photo img');
+    const faces = imagePool(body, '.stphone-avatar img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const top = body.scrollTop;
     body.replaceChildren(...renderScreen(block.screen, parseScreen(block.screen, block.body), {
@@ -1383,17 +1483,19 @@ function placePanels(textEl, panels) {
  * 重画一楼。这一楼没有 <phone> 或正在被编辑时什么都不做。
  * @returns {boolean} 有没有画出面板
  */
-export function renderFloor(mesId) {
+export function renderFloor(mesId, mesEl = mesElement(mesId)) {
     const ctx = getContext();
     const message = ctx.chat[mesId];
-    const mesEl = mesElement(mesId);
     const textEl = mesEl?.querySelector('.mes_text');
     if (!message || !textEl) return false;
     if (!getSettings().enabled) return false;
     if (textEl.querySelector('.edit_textarea')) return false;
-    if (!mayHaveBlocks(message.mes)) return false;
-    const blocks = findPhoneBlocks(message.mes);
-    if (!blocks.length) return false;
+    const blocks = mayHaveBlocks(message.mes) ? findPhoneBlocks(message.mes) : [];
+    if (!blocks.length) {
+        plainFloors.set(mesEl, message.mes);
+        return false;
+    }
+    plainFloors.delete(mesEl);
 
     // 正文其余部分照常走酒馆的格式化（markdown、正则、净化），<phone> 先换成占位符
     const display = message.extra?.display_text;
@@ -1425,10 +1527,15 @@ export function refreshPanel(message, blockIndex) {
     paintPanel(root, mesId, message, block);
 }
 
-/** 扫一遍已经加载到页面上、还没画过的楼层。 */
+// 酒馆上翻时会保留已加载的楼层。普通正文原样留在同一个节点上，就不再查子节点、解析标签。
+const plainFloors = new WeakMap();
 export function renderAll() {
+    if (!getSettings().enabled) return;
+    const { chat } = getContext();
     for (const mesEl of document.querySelectorAll('#chat .mes[mesid]')) {
-        if (!mesEl.querySelector('.stphone')) renderFloor(Number(mesEl.getAttribute('mesid')));
+        const id = Number(mesEl.getAttribute('mesid'));
+        if (plainFloors.get(mesEl) === chat[id]?.mes || mesEl.querySelector('.stphone')) continue;
+        renderFloor(id, mesEl);
     }
 }
 
