@@ -4,12 +4,12 @@ import { matchDrafts, panelKey } from './runtime.js';
 import { groupAt } from './threads.js';
 import { parseFeed } from './feed.js';
 import { phoneBook } from './looks.js';
-import { displayName } from './names.js';
-import { canRecall, groupChanges, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
+import { displayName, findContact } from './names.js';
+import { rerollStart, canRecall, groupChanges, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
 import { getContext, getSettings } from './settings.js';
-import { recentStickers } from './stickers.js';
+import { findSticker, recentStickers } from './stickers.js';
 
 const slotText = (i) => `STPHONESLOT${i}Z`;
 const SLOT_RE = /STPHONESLOT(\d+)Z/;
@@ -64,7 +64,7 @@ export function resetFloorState(message, cancelWait) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onContact() {}, onRetry() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
+let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onContact() {}, onRetry() {}, onReroll() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -114,7 +114,8 @@ function imageBubble(line, images) {
     const { st, pool, canGenerate } = images;
     const slot = images.slot ?? 0;
     images.slot = slot + 1;
-    const { desc, url, sticker } = line.image;
+    const { desc, sticker } = line.image;
+    const url = line.image.url || (sticker && findSticker(getSettings().stickerBook, desc));
     // 表情包也是一张图：小一点，没有气泡底色
     const box = el('div', `stphone-bubble stphone-photo${sticker ? ' stphone-sticker' : ''}`);
     const card = () => {
@@ -392,6 +393,17 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
             row.classList.add('stphone-recalled');
             bubble = el('div', 'stphone-note', `${mine ? '你' : show(line.sender)}撤回了一条消息${line.text.slice(4, -1)}`);
         } else if (line.image) bubble = imageBubble(line, images ?? {});
+        else if (line.inline) {
+            let at = 0;
+            for (const hit of line.inline) {
+                const text = line.text.slice(at, hit.start).trim();
+                if (text) wrap.append(textBubble(text, names, userName, show));
+                wrap.append(imageBubble({ image: hit }, images ?? {}));
+                at = hit.end;
+            }
+            const tail = line.text.slice(at).trim();
+            if (tail) wrap.append(textBubble(tail, names, userName, show));
+        }
         else if (line.card?.kind === 'voice') bubble = voiceBubble(line, { open: voices?.get(offset + index) ?? voiceOpen, index: voices ? offset + index : null });
         else if (line.card) bubble = cardBubble(line, { mine, app: block.app, index: offset + index, actionable });
         else {
@@ -399,8 +411,10 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
             bubble = textBubble(quote?.[2] ?? line.text, names, userName, show);
             if (quote) bubble.prepend(el('span', 'stphone-quoted', quote[1]));
         }
-        if (line.time && !line.image) bubble.title = line.time;
-        wrap.append(bubble);
+        if (bubble) {
+            if (line.time && !line.image) bubble.title = line.time;
+            wrap.append(bubble);
+        }
         row.append(wrap);
         frag.append(row);
         lastRow = row;
@@ -445,7 +459,7 @@ function chatPreview(body, block, user, baseNames, names, showNames, show, lastS
             if (next.sender !== prev.sender || next.time !== prev.time) break;
             const row = rows[i].nodes.at(-1);
             if (next.text !== prev.text) {
-                if (prev.card || next.card || prev.image || next.image) break;
+                if (prev.card || next.card || prev.image || next.image || prev.inline || next.inline) break;
                 const bubble = row.querySelector('.stphone-bubble');
                 if (!bubble || prev.recalled || next.recalled) break;
                 if (prev.text.includes('@') || next.text.includes('@')) {
@@ -494,8 +508,11 @@ function paintHistory(root, body, lines, block, user, options) {
                 append = false;
                 break;
             }
-            if (line.text !== old.text || (line.image && prev.states.get(slot) !== images.st.images.get(slot))) {
-                if (line.type !== 'msg' || (!line.image && !line.card) || lines[i + 1]?.type === 'note') {
+            const count = line.image ? 1 : line.inline?.length ?? 0;
+            const changed = line.image ? prev.states.get(slot) !== images.st.images.get(slot)
+                : line.inline?.some((_, j) => prev.states.get(slot + j) !== images.st.images.get(slot + j));
+            if (line.text !== old.text || changed) {
+                if (line.type !== 'msg' || (!count && !line.card) || lines[i + 1]?.type === 'note') {
                     append = false;
                     break;
                 }
@@ -503,7 +520,7 @@ function paintHistory(root, body, lines, block, user, options) {
                 if (!row) { append = false; break; }
                 patches.push({ row, line, slot, i });
             }
-            if (line.image) slot++;
+            slot += count;
         }
     }
     const end = append ? prev.end : document.createComment('phone');
@@ -572,6 +589,14 @@ function paintPanel(root, mesId, message, block) {
         go.title = '不等了，现在就让对方回';
         wait.append(go);
         children.push(wait);
+    }
+    if (actionable && !st.pending && !st.waiting && !st.error && rerollStart(block, lines, ctx.name1) < lines.length) {
+        const roll = el('button', 'stphone-reroll', '↻ 重 Roll');
+        roll.type = 'button';
+        roll.onclick = () => {
+            if (root.isConnected && !root.classList.contains('stphone--frozen')) handlers.onReroll(message, block.index);
+        };
+        children.push(roll);
     }
     if (st.error && !st.pending) {
         const err = el('div', 'stphone-error');
@@ -1112,10 +1137,10 @@ function avatarUrl(name, mine) {
     }
 }
 
-function avatarNode(name, mine, pool) {
+function avatarNode(name, mine, pool, book) {
     const box = el('div', 'stphone-avatar', [...String(name)][0] ?? '?');
     box.style.setProperty('--stphone-avatar-hue', String(hueOf(name)));
-    const url = avatarUrl(name, mine);
+    const url = avatarUrl(book && !mine ? findContact(book, name)?.avatarName || name : name, mine);
     if (!url) return box;
     let img = pool?.get(url)?.pop();
     if (!img) {
@@ -1145,6 +1170,7 @@ function paintFeed(root, mesId, message, block) {
     const faces = imagePool(body, '.stphone-avatar img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const isMe = (name) => name === ME || name === ctx.name1;
+    const avatarBook = phoneBook().book;
     const real = (name) => (name === ME ? ctx.name1 || ME : name);
     // 显示成备注 / 网名；头像还是按本名找
     const shower = nameShower(block, ctx.name1, root);
@@ -1237,7 +1263,7 @@ function paintFeed(root, mesId, message, block) {
             err.append(retry);
             main.append(err);
         }
-        item.append(avatarNode(real(post.sender), isMe(post.sender), faces), main);
+        item.append(avatarNode(real(post.sender), isMe(post.sender), faces, avatarBook), main);
         return item;
     });
     if (!posts.length) nodes.push(el('div', 'stphone-note', '还没有动态'));
@@ -1739,7 +1765,7 @@ function freezePanel(root) {
     root.querySelector('.stphone-actions')?.remove();
     root.classList.add('stphone--frozen');
     root.querySelector('.stphone-foot')?.remove();
-    root.querySelectorAll('.stphone-retry, .stphone-waiting').forEach(node => node.remove());
+    root.querySelectorAll('.stphone-retry, .stphone-waiting, .stphone-reroll').forEach(node => node.remove());
     root.querySelector('.stphone-tray')?.remove();
     root.querySelector('.stphone-hint')?.remove();
     // 旧楼里不能再解除拉黑、发朋友验证、通过申请

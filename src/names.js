@@ -10,6 +10,32 @@ export function cleanName(value) {
     return String(value ?? '').replace(/[\r\n<>"[\]【】]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
 }
 
+// 联系人第一格是稳定账号名。人物只用于身份/记忆和外貌，绝不参与会话归并。
+export function accountFields(entry) {
+    if (!entry?.person) return {};
+    const person = cleanName(entry.person);
+    if (!person) return {};
+    const fields = { person };
+    for (const key of ['face', 'myHandle', 'tone', 'avatarName']) {
+        const value = String(entry[key] ?? '').replace(/[\r\n<>{}]/g, ' ').trim().slice(0, key === 'tone' ? 80 : 24);
+        if (value) fields[key] = value;
+    }
+    return fields;
+}
+
+export function accountRule(book, people) {
+    const rows = [];
+    for (const e of book) {
+        if (!e?.person) continue;
+        const id = splitNames(e.name)[0];
+        if (!id || (people && !people.includes(id))) continue;
+        rows.push(`${id} 属于 ${e.person}` + (e.tone ? `（${e.tone}）` : '')
+            + (e.myHandle ? `，此号认识的“我”叫${e.myHandle}` : '')
+            + (e.face ? `，发自拍使用${e.face}的照片` : ''));
+    }
+    return rows.length ? `账号幕后设定：${rows.join('；')}。同一人物记得自身经历。身份按剧情保密，不得凭此识破对方马甲或泄露其他账号私聊。contact、members、发言及动态署名均用对应固定账号名，改昵称不改账号名。` : '';
+}
+
 const MAX_WAS = 30;
 
 /** 用过的网名、别名：只留字，去掉空的和重复的，最多留最近的 30 个。 */
@@ -31,7 +57,8 @@ export function findContact(book, name) {
     const key = String(name ?? '').trim();
     const list = Array.isArray(book) ? book : [];
     if (!key) return null;
-    return list.find((entry) => splitNames(entry?.name).includes(key))
+    return list.find((entry) => entry?.person && splitNames(entry.name)[0] === key)
+        ?? list.find((entry) => splitNames(entry?.name).includes(key))
         ?? list.find((entry) => cleanName(entry?.nick) === key || cleanName(entry?.remark) === key)
         ?? list.find((entry) => cleanWas(entry?.was).includes(key))
         ?? null;
@@ -90,6 +117,7 @@ export function mergeInto(raw, target, alias) {
     const other = cleanName(alias);
     const list = (Array.isArray(raw) ? raw : []).map((entry) => ({ ...entry }));
     if (!name || !other || name === other) return list;
+    if (list.some(e => e.person && splitNames(e.name).includes(other))) throw new Error('独立账号不能作为别名合并，请先解除关联');
     const ghost = list.find((entry) => splitNames(entry.name).includes(other) && !splitNames(entry.name).includes(name));
     if (ghost && splitNames(ghost.name).length > 1) throw new Error(`「${other}」是通讯录里「${ghost.name}」的别名，先到设置的通讯录里把它拿掉`);
     if (ghost) list.splice(list.indexOf(ghost), 1);
@@ -154,7 +182,7 @@ export function mendBook(raw) {
         let merged = false;
         for (const ghost of list) {
             const names = splitNames(ghost.name);
-            if (names.length !== 1 || cleanName(ghost.remark)) continue;
+            if (ghost.person || list.some(e => e.person === names[0]) || names.length !== 1 || cleanName(ghost.remark)) continue;
             const key = names[0];
             const owner = list.find((entry) => entry !== ghost && !splitNames(entry.name).includes(key)
                 && (cleanName(entry.nick) === key || cleanName(entry.remark) === key || entry.was.includes(key)));
@@ -221,15 +249,18 @@ export function bookPrompt(book, { userName = '', myNick = '', auto = false } = 
     const user = userName || 'user';
     const rows = named(book).map((entry) => `- ${entry.name}：${[entry.nick && `网名「${entry.nick}」`, entry.remark && `备注「${entry.remark}」`].filter(Boolean).join('；')}`);
     const mine = cleanName(myNick);
-    if (!rows.length && !mine && !auto) return '';
+    const accounts = accountRule(book);
+    if (!accounts && !rows.length && !mine && !auto) return '';
     return [
         '<手机通讯录>',
         `网名公开。${user} 的手机优先显示备注，否则显示网名。备注仅本人可见，旁人除非亲眼看到手机才知道。`,
         ...rows,
         !rows.length && '（现在还没有人有网名或备注）',
         mine && `${user} 自己的网名：「${mine}」`,
-        '正文可用上述称呼。<phone> 的 contact、members 和发送者永远写本名，不要写网名和备注。',
-        auto && '仅单聊用 nick="网名" 标记 contact 自取的网名。还没有网名的人第一次发来消息时按性格、年龄、审美起名，12 字以内，通常不用本名。已有网名只在剧情中本人确实改名时写新 nick，contact 仍写本名。',
+        accounts ? '普通联系人用本名，多账号用固定账号名，均不用备注。' : '正文可用上述称呼。<phone> 的 contact、members 和发送者永远写本名，不要写网名和备注。',
+        auto && accounts && '单聊可用 nick="网名"。普通联系人没有网名时按人设起名，多账号沿用当前网名或账号名。已有网名只在本人确实改名时更新，账号名不变。',
+        auto && !accounts && '仅单聊用 nick="网名" 标记 contact 自取的网名。还没有网名的人第一次发来消息时按性格、年龄、审美起名，12 字以内，通常不用本名。已有网名只在剧情中本人确实改名时写新 nick，contact 仍写本名。',
+        accounts,
         '</手机通讯录>',
     ].filter(Boolean).join('\n');
 }
@@ -255,7 +286,7 @@ export function nickRule(book, people, myNick = '', { solo = '' } = {}) {
     let soloNick = '';
     for (const real of people) {
         const entry = findContact(book, real);
-        const nick = entry && splitNames(entry.name).includes(real) ? cleanName(entry.nick) : '';
+        const nick = entry && splitNames(entry.name).includes(real) ? cleanName(entry.nick || (entry.person ? real : '')) : '';
         if (nick) parts.push(`「${real}」的网名是「${nick}」`);
         if (real === solo) soloNick = nick;
     }

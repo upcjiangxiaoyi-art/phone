@@ -4,9 +4,9 @@ import { groupDirectory, rememberThread, sameThread, threadKey, trimThread } fro
 import { photoPlan } from './image-slots.js';
 import { lookNames, splitNames } from './compose.js';
 import { formatComment, parseFeed } from './feed.js';
-import { ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
+import { isModelError, ME, UNSEEN, deliveredLines, feedExclusions, isUserOwner, mayHaveBlocks, participants, findPhoneBlocks, formatLine, isFeedBlock, isMine, knownContacts, parseLines, parseRelation, relationAt, replaceBlocks, stripImageUrls } from './parser.js';
 import { activeLooks, phoneBook } from './looks.js';
-import { nickRule } from './names.js';
+import { accountRule, findContact, nickRule } from './names.js';
 import { DEFAULT_IMAGE_RULE, DEFAULT_PRESET, STICKER_RULE, getContext, getSettings } from './settings.js';
 
 const RULES_RE = /<phone_rules>[\s\S]*?<\/phone_rules>/gi;
@@ -119,6 +119,33 @@ export function groupRule(contact, members, allowRename = false) {
     return `群聊「${contact}」。${list}仅此刻会开口的1～3人发言，用本人姓名，不写群名。可接话、抬杠。"我"@谁谁回应，@所有人可多人回。点名写@姓名，点"我"写@{{user}}。后悔可紧接着写 姓名：[撤回]，仅限本人本轮上一句，款项除外。${rename}`;
 }
 
+// 只给本人单聊少量跨号记忆，限最近 12 楼、3 句本人发言，绝不把另一条完整线程混进来。
+function accountMemory(ctx, mesId, block, book) {
+    const person = findContact(book, block.contact)?.person || block.contact;
+    const siblings = new Set(book.filter(e => e.person === person).map(e => splitNames(e.name)[0]));
+    if (!siblings.size) return '';
+    siblings.add(person);
+    siblings.delete(block.contact);
+    if (!siblings.size) return '';
+    const snippets = [];
+    for (let i = mesId; i >= Math.max(0, mesId - 11); i--) {
+        const m = ctx.chat[i];
+        if (!m || m.is_system || !mayHaveBlocks(m.mes)) continue;
+        for (const other of findPhoneBlocks(m.mes).reverse()) {
+            if (other.screen || other.members.length || isFeedBlock(other) || !isUserOwner(other.owner, ctx.name1)
+                || other.app !== block.app || !siblings.has(other.contact)) continue;
+            const lines = deliveredLines(parseLines(other.body));
+            if (participants(other, lines, ctx.name1).group) continue;
+            for (const line of lines.reverse()) {
+                if (line.type !== 'msg' || line.sender !== other.contact || line.recalled || line.card || line.image) continue;
+                snippets.unshift(`${line.sender}：${stripImageUrls(line.text).slice(0, 100)}`);
+                if (snippets.length === 3) return snippets.join('\n');
+            }
+        }
+    }
+    return snippets.join('\n');
+}
+
 /**
  * @param {number} mesId 楼层号
  * @param {number} blockIndex 这一楼里第几个 <phone>
@@ -127,14 +154,21 @@ export function groupRule(contact, members, allowRename = false) {
  *   replyAs：模型没写名字的行算谁说的（私聊是对方；群聊是最近说话的那个成员）
  *   photos："我"发的、模型还没看过的图片地址（开着识图时才有），调用方把图附在 user 消息后面
  */
-export async function buildMessages(mesId, blockIndex) {
-    const ctx = getContext();
+export async function buildMessages(mesId, blockIndex, replacement) {
+    const live = getContext();
+    // 用临时视图构造重试上下文，世界书扫描也不读到待替换的回复。
+    let ctx = live;
+    if (replacement != null) {
+        const chat = live.chat.slice();
+        chat[mesId] = { ...chat[mesId], mes: replacement };
+        ctx = Object.create(live, { chat: { value: chat } });
+    }
     const settings = getSettings();
     const message = ctx.chat[mesId];
     const block = findPhoneBlocks(message?.mes)[blockIndex];
     if (!block) throw new Error('找不到这段手机对话，可能正文被改过了');
     const allLines = parseLines(block.body);
-    const lines = deliveredLines(allLines);
+    const lines = deliveredLines(allLines).filter(l => isMine(l, block, ctx.name1) || !isModelError(l.text));
     const { group, members: roster, speakers } = participants(block, lines, ctx.name1);
     const ownGroup = group && block.contact && roster.length && isUserOwner(block.owner, ctx.name1);
     const info = ownGroup ? groupDirectory(ctx, mesId).get(threadKey({ ...block, members: roster })) : null;
@@ -168,7 +202,14 @@ export async function buildMessages(mesId, blockIndex) {
     const { book, myNick } = phoneBook();
     // 单聊里对方可以在剧情里自己起、自己改网名（设置里能关）
     const nickFor = !group && block.contact && settings.nickAuto !== false ? block.contact : '';
-    const nicks = nickRule(book, allowedSenders, myNick, { solo: nickFor });
+    const profile = !group && findContact(book, contact);
+    const identities = accountRule(book, allowedSenders);
+    if (identities) system.push(identities);
+    if (!group && settings.threadMemory !== false && book.some(e => e.person)) {
+        const memory = accountMemory(ctx, mesId, block, book);
+        if (memory) system.push(section('本人其他账号近期发言（仅供回忆，不能据此认定两端是同一人）', memory));
+    }
+    const nicks = nickRule(book, allowedSenders, profile?.myHandle || myNick, { solo: nickFor });
     if (nicks) system[0] += `\n${ruleNo++}. ${nicks}`;
     // 两个人现在的关系（拉黑 / 删除）：前面楼里做的也算。群聊里没有这回事
     const relation = group ? null : relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex });
@@ -190,7 +231,7 @@ export async function buildMessages(mesId, blockIndex) {
     const lastMine = lines.findLast((l) => l.type === 'msg');
     const start = lines.findLastIndex(l => l.type === 'msg' && !isMine(l, block, ctx.name1)) + 1;
     const eligible = new Set(lines.slice(start).map(l => l.image).filter(Boolean));
-    const imageLines = allLines.filter(l => l.image);
+    const imageLines = allLines.flatMap(l => l.inline ? l.inline.map(image => ({ ...l, image })) : l.image ? [l] : []);
     const plan = photoPlan(imageLines.map(l => l.image), eligible, settings.visionEnabled);
     const { photos, attached } = plan;
     const slots = plan.slots.filter(({ at }) => isMine(imageLines[at], block, ctx.name1));
@@ -259,6 +300,7 @@ export async function buildNickMessages(name, app = '') {
         .filter(Boolean)
         .join('\n\n');
     const source = [
+        accountRule(phoneBook().book, who),
         section('角色卡', card && `${ctx.name2 ? `角色名：${ctx.name2}\n` : ''}${card}`),
         section('世界书', await collectWorldInfo(ctx, ctx.chat.length - 1, fields)),
     ].filter(Boolean).join('\n\n');
@@ -328,6 +370,9 @@ export async function buildFeedMessages(mesId, blockIndex, postIndex) {
     const friends = [...new Set(knownContacts(ctx.chat.slice(0, mesId + 1), ctx.name1, 12)
         .filter(c => !c.members.length && !excluded.has(c.contact)).map(c => c.contact))];
     if (ctx.name2 && !excluded.has(ctx.name2) && !ctx.groupId && !friends.includes(ctx.name2)) friends.unshift(ctx.name2);
+    const participantsHere = [post.sender, ...post.comments.flatMap(c => [c.sender, c.to]), ...(mine ? friends : [])];
+    const accounts = accountRule(phoneBook().book, participantsHere);
+    if (accounts) system.push(accounts);
     const lastComment = post.comments.at(-1);
     let ask;
     if (lastComment && isMe(lastComment.sender)) {

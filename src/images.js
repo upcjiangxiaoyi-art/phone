@@ -1,8 +1,8 @@
 // 对方发图片时用的生图请求。三种来源：酒馆自带的「图像生成」扩展 / 自定义 OpenAI 兼容生图接口 / 画笺。
 // 不管哪种，最后图片都存在酒馆本地（/user/images/...），正文里只记本地地址。
 
-import { composeImagePrompt, matchLooks, planReferences } from './compose.js';
-import { activeLooks } from './looks.js';
+import { composeImagePrompt, matchLooks, planReferences, splitNames } from './compose.js';
+import { activeLooks, phoneBook } from './looks.js';
 import { DEFAULT_STICKER_STYLE, getContext, getSettings } from './settings.js';
 
 function endpoint(url, path) {
@@ -240,6 +240,16 @@ export function buildImagePrompt(desc, sender = '', { sticker = false } = {}) {
     const ctx = getContext();
     const fill = (text) => ctx.substituteParams(String(text ?? ''));
     const looks = activeLooks(fill);
+    // 仅映射图片中的账号称呼。裸姓名仍指本人，借用照片时不把两个角色混在一起。
+    if (!sticker && looks.length) {
+        const accounts = phoneBook().book.filter(e => e.person && e.name);
+        for (const entry of accounts) {
+            const id = splitNames(entry.name)[0];
+            const face = entry.face || entry.person;
+            if (sender === id) sender = face;
+            if (id && id !== face && desc.includes(id)) desc = desc.replaceAll(id, () => face);
+        }
+    }
     // 垫图只有画笺那条路能带
     const references = settings.imageSource === 'atelier' && getAtelier() && atelierTakesReferences(settings)
         ? planReferences(matchLooks(desc, looks, sender), atelierReferenceSets(), !!getAtelier().supportsReferenceLimits)

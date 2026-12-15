@@ -3313,3 +3313,21 @@ img.stphone-zoom {
     font: inherit;
     cursor: pointer;
 }
+
+.stphone .stphone-reroll {
+    display: block;
+    margin: 0 auto;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    opacity: .7;
+    font: inherit;
+    font-size: .82em;
+    padding: .5em 1em;
+    cursor: pointer;
+}
+.stphone-msg > .stphone-bubble + .stphone-bubble { margin-top: .35em; }
+
+.stphone-account { width: 100%; }
+.stphone-account summary { font-size: .9em; cursor: pointer; padding: .35em 0; }
+.stphone-account input { display: block; width: 100%; min-width: 0; }

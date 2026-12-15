@@ -11,7 +11,7 @@ const ATTR_RE = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'>]
 const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】]\s*([^:：]{1,24}?)\s*[:：]\s*(.*)$/;
 const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 
-const IMAGE_RE = /^[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([\s\S]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
+const IMAGE_RE = /^[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
 const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
 
 // 表情包也是一张图，只是记号不同：[表情包：样子]。画出来小一点，生成时用表情包的画风，同样的描述只生成一次
@@ -122,7 +122,9 @@ export function findPhoneBlocks(text) {
         const tag = m[1].toLowerCase();
         const openEnd = m.index + m[0].indexOf('>') + 1;
         const attrs = parseAttrs(m[2]);
-        const contact = attrs.contact || '';
+        // 也兼容 contact="严晋" account="蹦跳贵公子"；群名和成员名单各自独立。
+        const account = tag === 'phone' && attrs.contact && !attrs.members && !attrs.member && !attrs.group && attrs.account;
+        const contact = account || attrs.contact || '';
         let screen = '';
         if (tag === 'phone') {
             // <phone app="微博"> 里写的是 [ID|…] 这种字段：也当屏幕画
@@ -559,6 +561,14 @@ export function recallMine(text, index, lineIndex, user, expected, waiting) {
     return null;
 }
 
+// 同一物理行只保留一个行号（引用、撤回、重试都按整条消息处理）。
+function inlineMedia(line) {
+    if (!line.card && !line.recalled && /[[【]/.test(line.text)) {
+        const hits = findImages(line.text);
+        if (hits.length) line.inline = hits;
+    }
+}
+
 function withImage(line) {
     if (RECALLED.test(line.text)) line.recalled = true;
     const image = parseImage(line.text);
@@ -566,6 +576,7 @@ function withImage(line) {
     else {
         const card = parseCard(line.text);
         if (card) line.card = card;
+        else inlineMedia(line);
     }
     return line;
 }
@@ -812,7 +823,10 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
     const allowed = allowedSenders && new Set(allowedSenders);
     let ignoring = false;
     rows.forEach((row, i) => {
-        const parsed = parseLine(row);
+        let parsed = parseLine(row);
+        if (parsed?.type === 'msg' && /[[【](?:表情包|表情|图片|照片|sticker|image)\s*$/i.test(parsed.sender)) {
+            parsed = { type: 'note', text: row.trim() };
+        }
         if (!parsed) return;
         let line;
         if (parsed.type === 'msg') {
@@ -877,6 +891,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         // 系统提示不是谁发的消息，模型学着写的不要
         if (systemText(line.text) !== null) return;
         // 模型发的图片消息只留描述，地址等真的生成出来再补
+        line.text = stripImageUrls(line.text);
         const image = parseImage(line.text);
         if (image) {
             line.text = formatImage(image.desc, '', image.sticker);
@@ -887,7 +902,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             if (card) {
                 line.text = formatCard({ ...card, state: '' });
                 line.card = parseCard(line.text);
-            }
+            } else inlineMedia(line);
         }
         if (base) {
             if (!line.time) line.time = addMinutes(clock, clock === base ? 1 : 0);
@@ -958,7 +973,7 @@ export function canonContacts(text, real, userName = '') {
     let out = '';
     let last = 0;
     for (const block of findPhoneBlocks(src)) {
-        if (block.screen || isFeedBlock(block) || !block.contact || block.members.length) continue;
+        if (block.screen || isFeedBlock(block) || !block.contact || block.members.length || block.attrs.account) continue;
         const alias = block.contact;
         const name = attrValue(real(alias));
         if (!name || name === alias) continue;
@@ -1044,4 +1059,39 @@ export function cardFields(kind, text) {
         return card.amount ? { first: card.amount, second: card.note, ready: true } : { first: '', second: [card.title, card.note].filter(Boolean).join(' '), ready: false };
     }
     return { first: card.title, second: card.note, ready: true };
+}
+
+// 重 Roll 只替换本轮对方的消息；系统变更、款项和撤回记录不回滚。
+export function rerollStart(block, lines, userName) {
+    let i = lines.length;
+    while (i) {
+        const line = lines[i - 1];
+        if (line.type !== 'msg' || isMine(line, block, userName) || line.recalled
+            || ['redpacket', 'transfer'].includes(line.card?.kind)) break;
+        i--;
+    }
+    // 主 AI 直接写的开场没有用户回合，只换最后一条。
+    return i === 0 && lines.length ? lines.length - 1 : i;
+}
+
+export function rerollPlan(text, index, userName) {
+    const block = findPhoneBlocks(text)[index];
+    if (!block || block.screen || isFeedBlock(block) || !isUserOwner(block.owner, userName)) return null;
+    const lines = parseLines(block.body);
+    const start = rerollStart(block, lines, userName);
+    if (start >= lines.length) return null;
+    const rows = block.body.split('\n');
+    let keep = start;
+    const cut = rows.findIndex(row => row.trim() && keep-- === 0);
+    return { body: block.body, keep: rows.slice(0, cut).join('\n'), count: lines.length - start };
+}
+
+export function withoutReply(text, index, plan) {
+    const block = findPhoneBlocks(text)[index];
+    if (!block || block.body !== plan.body) return null;
+    return text.slice(0, block.bodyStart) + plan.keep + '\n' + text.slice(block.bodyEnd);
+}
+
+export function isModelError(text) {
+    return /^(?:I encountered an error doing what you asked\.\s*Could you try again\?|I['’]m having a hard time fulfilling your request\.\s*Can I help you with something else instead\?)$/i.test(String(text).trim());
 }

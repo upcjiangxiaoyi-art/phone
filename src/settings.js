@@ -792,7 +792,7 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
             const input = (key, placeholder) => {
                 const node = Object.assign(document.createElement('input'), { className: 'text_pole flex1', type: 'text', placeholder, value: entry[key] ?? '' });
                 node.dataset.contact = key;
-                if (key !== 'name') node.maxLength = 24;
+                if (key !== 'name') node.maxLength = key === 'tone' ? 80 : 24;
                 node.addEventListener('input', () => {
                     entry[key] = node.value;
                     save();
@@ -864,7 +864,20 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
             const more = document.createElement('div');
             more.className = 'flex-container';
             more.append(was);
-            row.append(head, line, more);
+            const account = document.createElement('details');
+            const title = document.createElement('summary');
+            title.textContent = '多账号 · 选填';
+            const tip = document.createElement('small');
+            tip.textContent = '每个账号建一行。第一格填固定账号名（如蹦跳贵公子），以后改网名别改第一格。下方填所属人物（严晋），不填按普通联系人处理。';
+            account.className = 'stphone-account';
+            account.append(title);
+            account.addEventListener('toggle', () => {
+                if (!account.open || account.children.length > 1) return;
+                account.append(tip, input('person', '所属人物，例如严晋'), input('tone', '用途和语气，例如私人号，叫对方姐姐'),
+                    input('myHandle', '这个账号眼中的我，例如清柳'), input('face', '借用照片的人名，留空沿用所属人物'),
+                    input('avatarName', '动态头像取自哪张角色卡（角色名，选填）'));
+            });
+            row.append(head, line, more, account);
             return row;
         }));
         addContact.onclick = () => {

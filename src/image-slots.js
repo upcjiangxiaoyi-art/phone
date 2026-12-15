@@ -19,6 +19,9 @@ export function blockImages(block) {
     const images = [];
     for (const [row, raw] of block.body.split('\n').entries()) {
         const line = parseLine(raw);
+        if (line?.inline) line.inline.forEach(({ desc, url, sticker }, inRow) => {
+            images.push({ desc, url, ...(sticker ? { sticker } : {}), inRow, row, sender: line.sender, time: line.time });
+        });
         if (line?.image) images.push({ ...line.image, row, sender: line.sender, time: line.time });
     }
     return images;
@@ -88,7 +91,7 @@ export function writeImage(message, ref, url) {
         body = block.body.slice(0, field.start) + next + block.body.slice(field.end);
     } else {
         const rows = block.body.split('\n');
-        if (isFeedBlock(block)) {
+        if (isFeedBlock(block) || image.inRow != null) {
             const hit = findImages(rows[image.row])[image.inRow];
             if (!hit || hit.desc !== image.desc) return null;
             rows[image.row] = rows[image.row].slice(0, hit.start) + formatImage(image.desc, url, image.sticker) + rows[image.row].slice(hit.end);

@@ -6,10 +6,10 @@ import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoD
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
 import { splitNames } from './src/compose.js';
 import { activeLooks, contactsChanged, flushLooks, lookScope, onContactsChange, phoneBook, saveScopeContacts, scopeContacts } from './src/looks.js';
-import { addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
+import { accountFields, addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, findContact, mendBook, mergeInto, realName, senderAliases, setNick, storyNick, tidyNick } from './src/names.js';
 import { askCompose, askContact, askGroupName, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
-    ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, renameNote,
+    isModelError, rerollPlan, withoutReply, ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, renameNote,
     floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, recallMine, sanitizeText, setCardState, participants, settleMine, settleRelationReply, splitMembers, stripImageUrls, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
@@ -23,7 +23,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.24.5';
+const VERSION = '0.25.0';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -345,7 +345,16 @@ async function zoomImage(src, desc, caption = '') {
  * @param {number} blockIndex 这一楼里第几个 <phone>
  * @param {Promise<void>} [earlierSave] 还在进行中的存档，写回复前先等它
  */
-async function requestReply(message, blockIndex, earlierSave) {
+function onReroll(message, blockIndex) {
+    const st = blockState(message, blockIndex);
+    if (st.pending || st.waiting || document.body.dataset.generating || !stillLive(message, message.swipe_id)) return;
+    if ([...st.images.values()].some(task => task.pending)) return notify('warning', '这段对话还有图片在生成，等画完再重 Roll');
+    const plan = rerollPlan(message.mes, blockIndex, getContext().name1);
+    if (!plan || !window.confirm(`重 Roll 对方最后 ${plan.count} 条消息？会重新请求一次，成功后才替换原回复。`)) return;
+    return requestReply(message, blockIndex, null, plan);
+}
+
+async function requestReply(message, blockIndex, earlierSave, plan = null) {
     const st = blockState(message, blockIndex);
     const swipe = message.swipe_id;
     if (st.pending || !stillLive(message, swipe)) return;
@@ -353,6 +362,7 @@ async function requestReply(message, blockIndex, earlierSave) {
     controllers.add(controller);
     const current = replyGuard(message, blockIndex, swipe, controller);
     st.pending = controller;
+    st.retryRoll = !!plan;
     st.preview = [];
     st.error = '';
     refreshPanel(message, blockIndex);
@@ -376,7 +386,9 @@ async function requestReply(message, blockIndex, earlierSave) {
         const ctx = getContext();
         const mesId = ctx.chat.indexOf(message);
         if (mesId < 0) return;
-        const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, allowRename, nickFor } = await buildMessages(mesId, blockIndex);
+        const replacement = plan && withoutReply(message.mes, blockIndex, plan);
+        if (plan && replacement == null) throw new Error('对话已变，原回复已保留');
+        const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, allowRename, nickFor } = await buildMessages(mesId, blockIndex, replacement);
         if (!current()) return;
         const replyOptions = { allowRename, contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
@@ -403,6 +415,8 @@ async function requestReply(message, blockIndex, earlierSave) {
         if (!current()) return;
 
         const parsed = parseReply(raw, replyOptions);
+        if (isModelError(raw) || parsed.lines.some(line => isModelError(line.text))) throw new Error('模型返回了错误提示，请重试');
+        if (plan && !parsed.lines.length) throw new Error('未收到新的回复，原回复已保留');
         const { dropped, actions, seen } = parsed;
         // 拉黑 / 删除着的时候，对方的消息不一定到得了；对方自己也可能拉黑、删除、发好友申请
         const { entries, quiet } = settleRelationReply(relation, parsed.lines, parsed.relations, allowCut);
@@ -427,19 +441,27 @@ async function requestReply(message, blockIndex, earlierSave) {
         const target = locateBlock(message.mes, blockIndex, block);
         if (!target || target.index !== blockIndex) throw new Error('正文被改过，找不到这段对话了');
         // 对方收下 / 退还了"我"发的转账、红包：先记在那条卡片上，再接新消息
-        let text = message.mes;
+        let text = plan ? withoutReply(message.mes, blockIndex, plan) : message.mes;
+        if (plan && (text == null || !reply.length || [...st.images.values()].some(task => task.pending))) {
+            throw new Error('对话变化或新回复无效，原回复已保留');
+        }
         const mineLine = (l) => l.sender === ME || l.sender === ctx.name1;
         for (const action of actions) text = settleMine(text, target.index, action, mineLine) ?? text;
         // 这次附给模型看的图：按顺序记上它写的描述。它没写描述的也不再重发，免得每次回复都带着图
         text = finishPhotos(text, target.index, slots, seen);
         commit(message, appendLines(text, target.index, entries.map((e) => (typeof e === 'string' ? e : formatLine(e)))));
+        if (plan) {
+            st.images.clear();
+            st.voices.clear();
+            st.retryRoll = false;
+        }
         written = true;
         // 这次回复里的照片、表情包按顺序自动出，到设置的上限为止（库里有的表情包直接贴上，不占名额）；
         // 再多的留成描述卡片，想看再点
         if (getSettings().imageEnabled) {
-            const images = reply.filter(l => l.image).map(l => l.image);
+            const images = reply.flatMap(l => l.image ? [l.image] : l.inline ?? []);
             if (images.length) {
-                const panel = { index: target.index, images, offset: blockImages(target).length };
+                const panel = { index: target.index, images, offset: blockImages(plan ? block : target).length };
                 requestImages(message, autoImageJobs([panel], {
                     chat: ctx.chat, book: getSettings().stickerBook, pending: stickerJobs, limit: autoImageLimit(),
                 }), true);
@@ -1013,6 +1035,13 @@ function contactChoices({ all = false } = {}) {
         if (seen.size >= 40) break;
     }
     const list = all ? [...seen.values()] : [...seen.values()].filter((c) => !c.hidden).slice(0, 8);
+    for (const entry of book) {
+        if (!entry.person) continue;
+        const contact = splitNames(entry.name)[0];
+        if (contact && (all || !gone.has(contact)) && !list.some(c => c.contact === contact && !c.members.length)) {
+            list.push({ contact, app: '', members: [], hidden: gone.has(contact) });
+        }
+    }
     const names = ctx.groupId
         ? (ctx.groups?.find((g) => g.id === ctx.groupId)?.members ?? []).map((avatar) => ctx.characters?.find((c) => c.avatar === avatar)?.name)
         : [ctx.characters?.[ctx.characterId]?.name];
@@ -1455,7 +1484,7 @@ async function setStoryNick(name, nick) {
     const before = list.map(e => ({ ...e }));
     const entry = list.find((item) => splitNames(item.name).includes(real));
     if (entry) setNick(entry, nick);
-    else list.push(setNick({ name: real, nick: known?.nick ?? '', remark: known?.remark ?? '', was: cleanWas(known?.was) }, nick));
+    else list.push(setNick({ ...accountFields(known), name: real, nick: known?.nick ?? '', remark: known?.remark ?? '', was: cleanWas(known?.was) }, nick));
     const undo = offerUndo(scope, real, [nick], before, list);
     saveScopeContacts(scope, list);
     await flushLooks();
@@ -1533,7 +1562,7 @@ async function onContact(message, blockIndex) {
     const remark = cleanName(picked.remark);
     const entry = list.find((item) => splitNames(item.name).includes(real));
     if (entry) Object.assign(setNick(entry, nick), { remark });
-    else if (nick || remark) list.push({ name: real, nick, remark });
+    else if (nick || remark) list.push({ ...accountFields(found), name: real, nick, remark });
     else return;
     saveScopeContacts(scope, list);
     await flushLooks();
@@ -1805,11 +1834,14 @@ async function init() {
         onSend: (message, blockIndex, input) => onSend(message, blockIndex, input),
         onTyping,
         onRecall,
+        onReroll,
         onReplyNow: replyNow,
         onRelation,
         onContact,
         onRetry: (message, blockIndex) => {
-            cancelWait(blockState(message, blockIndex));
+            const st = blockState(message, blockIndex);
+            if (st.retryRoll) return onReroll(message, blockIndex);
+            cancelWait(st);
             if (!isFeedBlock(findPhoneBlocks(message.mes)[blockIndex])) return requestReply(message, blockIndex);
             return requestFeedReply(message, blockIndex, blockState(message, blockIndex).feedPost);
         },
