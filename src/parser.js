@@ -1,5 +1,6 @@
 // <phone> 标签的解析与写回。纯函数，不依赖酒馆和 DOM，方便单测。
 
+import { allows, appName } from './platforms.js';
 import { SCREEN_NAMES, SCREEN_TAGS, hasScreenFields, screenKindOfApp, setPicUrl, stripPicUrls } from './screens.js';
 
 export const ME = '我';
@@ -142,7 +143,7 @@ export function findPhoneBlocks(text) {
             bodyStart: openEnd,
             bodyEnd: openEnd + m[3].length,
             body: m[3],
-            app: tag === 'phone' ? attrs.app || '手机' : SCREEN_NAMES[tag],
+            app: tag === 'phone' ? appName(attrs.app) || '手机' : SCREEN_NAMES[tag],
             owner: tag === 'phone' ? attrs.owner || '' : '',
             contact: tag === 'phone' ? contact : '',
             // 群聊的成员名单：members="甲、乙、丙"。有名单就算群聊
@@ -569,6 +570,13 @@ function inlineMedia(line) {
     }
 }
 
+// 仅校验新消息，不改变旧楼里的卡片和图片。
+export function supportsText(app, text) {
+    if (!/[[【]/.test(text)) return true;
+    const card = parseCard(text);
+    return card ? allows(app, card.kind) : allows(app, 'image') || !findImages(text).length;
+}
+
 function withImage(line) {
     if (RECALLED.test(line.text)) line.recalled = true;
     const image = parseImage(line.text);
@@ -804,7 +812,7 @@ const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
  * - [收款] [退还] [领取] 这种处理指令不算消息，收进 actions
  * - [识图：……] 是模型看了 user 发的图之后写的描述，也不算消息，按顺序收进 seen
  */
-export function parseReply(raw, { contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null, allowRename = false } = {}) {
+export function parseReply(raw, { app = '', contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null, allowRename = false } = {}) {
     const me = new Set(meNames.filter(Boolean));
     const rows = stripWrappers(raw).split(/\r?\n/);
     // 流式时最后一行可能还没写完，单独标出来给界面用
@@ -868,7 +876,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         }
         const action = parseAction(line.text);
         if (action) {
-            actions.push(action);
+            if (allows(app, 'transfer')) actions.push(action);
             return;
         }
         const look = parseSeen(line.text);
@@ -891,6 +899,12 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
         // 系统提示不是谁发的消息，模型学着写的不要
         if (systemText(line.text) !== null) return;
         // 模型发的图片消息只留描述，地址等真的生成出来再补
+        if (!allows(app, 'image') && !allows(app, 'sticker')) {
+            for (const hit of findImages(line.text).reverse()) {
+                line.text = line.text.slice(0, hit.start) + line.text.slice(hit.end);
+            }
+            if (!(line.text = line.text.trim())) return;
+        }
         line.text = stripImageUrls(line.text);
         const image = parseImage(line.text);
         if (image) {
@@ -900,6 +914,7 @@ export function parseReply(raw, { contact, meNames = [ME], threadLines = [], max
             // 对方发的转账 / 红包收没收由 user 决定，模型自己写的"已收款"不算
             const card = parseCard(line.text);
             if (card) {
+                if (!allows(app, card.kind)) return;
                 line.text = formatCard({ ...card, state: '' });
                 line.card = parseCard(line.text);
             } else inlineMedia(line);
@@ -951,7 +966,7 @@ export function normalizeTime(text) {
  * @param {{time: string, sender: string, text: string}[]} thread.lines
  */
 export function buildPhoneBlock({ app, contact, members = [], lines }) {
-    const attrs = [`app="${attrValue(app) || '微信'}"`, 'owner="user"', `contact="${attrValue(contact)}"`];
+    const attrs = [`app="${attrValue(appName(app)) || '微信'}"`, 'owner="user"', `contact="${attrValue(contact)}"`];
     const list = members.map(attrValue).filter(Boolean);
     if (list.length) attrs.push(`members="${list.join('、')}"`);
     // lines 里可以直接放写好的一行字（系统提示）

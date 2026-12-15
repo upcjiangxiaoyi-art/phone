@@ -3331,3 +3331,131 @@ img.stphone-zoom {
 .stphone-account { width: 100%; }
 .stphone-account summary { font-size: .9em; cursor: pointer; padding: .35em 0; }
 .stphone-account input { display: block; width: 100%; min-width: 0; }
+
+/* 平台选择只在快捷回复弹窗里出现。聊天面板共用同一棵 DOM。 */
+.stphone-compose .stphone-compose-kind[hidden],
+.stphone-compose .stphone-compose-field[hidden] { display: none !important; }
+.stphone-platforms {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+.stphone-platform {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .35em;
+    min-width: 0;
+    min-height: 44px;
+    padding: .3em 0;
+    font: inherit;
+    font-size: .88em;
+    color: inherit;
+    border-radius: 12px;
+    border: 1px solid #8884;
+    background: transparent;
+    cursor: pointer;
+    --tint: #888;
+}
+.stphone-platform[data-platform="wechat"] { --tint: #08ad64; }
+.stphone-platform[data-platform="sms"] { --tint: #37aa44; }
+.stphone-platform[data-platform="imessage"] { --tint: #2782ef; }
+.stphone-platform[data-platform="qq"] { --tint: #09a5e3; }
+.stphone-platform[data-platform="alipay"] { --tint: #2874f4; }
+.stphone-platform i { color: var(--tint); }
+.stphone-platform[aria-pressed="true"] {
+    border-color: var(--tint);
+    background: color-mix(in srgb, var(--tint) 13%, transparent);
+    font-weight: 600;
+}
+@media (max-width: 430px) {
+    .stphone-platform { flex-direction: column; font-size: .81em; gap: .18em; }
+}
+
+:root:not([data-stphone-skin="dark"]) .stphone:is([data-platform="sms"],[data-platform="imessage"]) {
+    --stphone-bg: white;
+    --stphone-head-bg: #f7f7f9;
+    --stphone-in-bg: #e9e9eb;
+    --stphone-border: #dedee2;
+}
+:root .stphone[data-platform="sms"][data-app] {
+    --stphone-accent: #21984b;
+    --stphone-out-bg: #229e4e;
+}
+.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-head {
+    display: grid;
+    grid-template-columns: 1fr minmax(38%, auto) 1fr;
+    gap: 3px;
+    text-align: center;
+}
+.stphone-monogram, .stphone[data-platform="qq"] .stphone-row[data-initial]::before {
+    display: grid;
+    place-items: center;
+    width: 2.2em;
+    height: 2.2em;
+    border-radius: 50%;
+    background: #838da0;
+    color: white;
+    font-weight: 600;
+}
+.stphone-monogram { grid-area: 1 / 2; justify-self: center; }
+.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-title {
+    grid-area: 2 / 1 / 3 / 4;
+    max-width: 100%;
+    font-size: .85em;
+}
+.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-app {
+    text-align: left;
+    color: var(--stphone-accent);
+}
+.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-bubble:not(.stphone-card,.stphone-photo),
+.stphone:is([data-platform="sms"],[data-platform="imessage"],[data-platform="qq"]) .stphone-input-host::part(input),
+.stphone[data-platform="qq"] .stphone-send { border-radius: 1.25em; }
+.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-send:not(.stphone-send--stop) {
+    min-width: 2.2em;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    padding: 0;
+    font-weight: bold;
+}
+.stphone-receipt { align-self: flex-end; color: var(--stphone-muted); font-size: .75em; }
+:root:not([data-stphone-skin="dark"]) .stphone[data-platform="qq"] {
+    --stphone-bg: #f0f6fc;
+    --stphone-head-bg: #e3f3ff;
+    --stphone-out-bg: #c4eaff;
+    --stphone-out-text: #103955;
+}
+:root .stphone[data-platform="qq"] { --stphone-accent: #087fba; }
+.stphone[data-platform="qq"] .stphone-row[data-initial]::before {
+    content: attr(data-initial);
+    flex: none;
+    margin-right: .45em;
+    background: #6083b5;
+}
+.stphone[data-platform="qq"] .stphone-row--me[data-initial]::before {
+    order: 1;
+    margin: 0 0 0 .45em;
+    background: #1687bc;
+}
+.stphone[data-platform="qq"] .stphone-bubble:not(.stphone-card,.stphone-photo) { border-radius: 1em; }
+:root .stphone[data-platform="alipay"] {
+    --stphone-transfer-bg: #1466dc;
+    --stphone-accent: #1466dc;
+}
+:root:not([data-stphone-skin="dark"]) .stphone[data-platform="alipay"] {
+    --stphone-bg: #f3f5f8;
+    --stphone-head-bg: #fff;
+    --stphone-out-bg: #d3e6ff;
+}
+.stphone[data-platform="alipay"] .stphone-app { color: var(--stphone-accent); font-weight: 600; }
+.stphone[data-platform="alipay"] .stphone-card--transfer .stphone-card-btn:not(.stphone-card-btn--return) {
+    color: var(--stphone-transfer-bg);
+}
+.stphone[data-platform="alipay"] .stphone-card--transfer .stphone-card-title {
+    font-size: 1.45em;
+    font-variant-numeric: tabular-nums;
+}
+.stphone[data-platform="alipay"] .stphone-tray-chip[data-tray-kind="transfer"] {
+    color: white;
+    background: var(--stphone-accent);
+}

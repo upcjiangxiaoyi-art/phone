@@ -1,5 +1,6 @@
 // user 主动发消息用到的界面：发消息的小弹窗，和一键装快捷回复。
 
+import { allows, appName, menuItems, platform, platforms } from './platforms.js';
 import { readThread, threadRefs } from './threads.js';
 import { composeCard, formatImage, groupName } from './parser.js';
 import { recentStickers } from './stickers.js';
@@ -155,7 +156,7 @@ function historyDrawer(ctx, manage, pick, jump) {
                 const actions = el('div', 'stphone-history-tools');
                 actions.append(button('返回', () => open(null)), el('strong', '', label(opened)), button('续聊', () => {
                     drawer.open = false;
-                    pick(opened);
+                    pick(opened, true);
                 }));
                 list.append(actions);
                 if (opened.members.length) list.append(el('small', '', opened.members.join('、')));
@@ -262,8 +263,9 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     toInput.value = to;
     const appInput = el('input', 'text_pole');
     appInput.type = 'text';
-    appInput.placeholder = '微信';
-    appInput.value = app;
+    appInput.value = appName(app || getSettings().composeApp || '微信');
+    appInput.placeholder = '输入其他应用名';
+    appInput.setAttribute('aria-label', '其他应用名');
     const membersInput = el('input', 'text_pole');
     membersInput.type = 'text';
     membersInput.placeholder = '群聊才填：群里有谁，用顿号隔开（不用写你自己）';
@@ -425,23 +427,62 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     replySelect.value = replyMode(reply) || 'phone';
 
     // app 和群成员跟着"发给谁"走：换了人就换成那个人的；user 自己改过的格子不碰
-    const auto = { app: appInput.value, members: membersInput.value, roster: members };
+    const auto = { members: membersInput.value, roster: members };
+    let pinned = false;
+    const apps = el('div', 'stphone-platforms');
+    const custom = field('其他应用名', appInput);
+    let customName = platform(appInput.value).id === 'custom' ? appInput.value : '';
+    const displayApp = (id = platform(appInput.value).id) => {
+        root.dataset.platform = id;
+        custom.hidden = id !== 'custom';
+        for (const button of apps.children) button.setAttribute('aria-pressed', String(button.dataset.platform === id));
+        for (const chip of kinds.children) chip.hidden = !allows(appInput.value, chip.dataset.kind);
+        if (!allows(appInput.value, current.kind)) current = SEND_KINDS[0];
+        const order = menuItems(appInput.value, SEND_KINDS);
+        for (const chip of kinds.children) chip.style.order = order.findIndex(item => item.kind === chip.dataset.kind);
+        showKind();
+    };
+    for (const p of platforms) {
+        const button = el('button', 'stphone-platform');
+        button.type = 'button';
+        button.dataset.platform = p.id;
+        const icon = el('i', 'fa-solid ' + p.icon);
+        icon.setAttribute('aria-hidden', 'true');
+        button.append(icon, el('span', '', p.name));
+        button.onclick = () => {
+            pinned = true;
+            appInput.value = p.id === 'custom' ? customName : p.name;
+            displayApp(p.id);
+            follow();
+            if (p.id === 'custom') appInput.focus();
+        };
+        apps.append(button);
+    }
+    displayApp();
     const follow = () => {
         const name = toInput.value.trim();
+        const selected = appName(appInput.value);
         const named = c => c.contact === name || c.aliases?.has(name);
-        const known = contacts.find(c => c.contact === name && c.app === appInput.value.trim())
-            ?? contacts.find(c => named(c) && c.app === appInput.value.trim())
-            ?? (appInput.value === auto.app ? contacts.find(named) : null);
-        if (appInput.value === auto.app) appInput.value = auto.app = known?.app || getSettings().composeApp || '微信';
+        const known = contacts.find(c => c.contact === name && c.app === selected)
+            ?? contacts.find(c => named(c) && c.app === selected)
+            ?? (!pinned ? contacts.find(named) : null);
+        if (!pinned) {
+            appInput.value = appName(known?.app || getSettings().composeApp || '微信');
+            displayApp();
+        }
         if (membersInput.value === auto.members) {
             auto.roster = known?.members ?? [];
             membersInput.value = auto.members = auto.roster.join('、');
         }
     };
-    const pick = (c) => {
+    const pick = (c, history = false) => {
         toInput.value = c.contact;
-        appInput.value = auto.app = c.app || getSettings().composeApp || '微信';
-        auto.roster = c.members ?? [];
+        if (history || !pinned) {
+            appInput.value = appName(c.app || getSettings().composeApp || '微信');
+            pinned = false;
+            displayApp();
+        }
+        auto.roster = (c.app === appInput.value ? c : contacts.find(x => x.contact === c.contact && x.app === appInput.value))?.members ?? [];
         membersInput.value = auto.members = auto.roster.join('、');
         body().focus();
     };
@@ -568,7 +609,12 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     drawChips();
     // 手打名字也一样：认出是聊过的群就带上成员名单，换成别人就把上一个人的名单拿掉
     toInput.addEventListener('input', follow);
-    appInput.addEventListener('input', follow);
+    appInput.addEventListener('input', () => {
+        pinned = true;
+        customName = appInput.value;
+        displayApp('custom');
+        follow();
+    });
 
     let destination;
     let popup;
@@ -594,6 +640,8 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         chips,
         manageBox,
         ...(manage?.hidden ? [historyDrawer(ctx, manage, pick, jump)] : []),
+        group('用哪个 app', apps),
+        custom,
         group('发什么', kinds),
         photoField,
         noteField,
@@ -604,7 +652,6 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         textField,
         firstField,
         secondField,
-        field('用哪个 app', appInput),
         field('群成员', membersInput),
         field('发出去以后', replySelect),
         error,
@@ -642,12 +689,12 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         const made = content();
         return {
             to: toInput.value.trim(),
-            app: appInput.value.trim(),
+            app: appName(appInput.value),
             members: membersInput.value === auto.members ? auto.roster : membersInput.value.split(/[、,，;；\s]+/).map((s) => s.trim()).filter(Boolean),
             text: made.text,
             file: made.file ?? null,
             photoNote: made.photoNote ?? '',
-            problem: made.problem ?? '',
+            problem: appInput.value.trim() ? made.problem ?? '' : '请填上应用名或选择平台',
             reply: replySelect.value,
             narration: story.input.value.trim(),
         };

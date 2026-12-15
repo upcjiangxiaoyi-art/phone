@@ -1,6 +1,7 @@
 // 互动手机：把主 AI 正文里的 <phone> 标签画成可回复的手机面板。
 // 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
 
+import { allows, appName } from './src/platforms.js';
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
 import { addComments, addLikes, buildFeedBlock, locatePost, parseFeed, parseFeedReply, toggleLike } from './src/feed.js';
@@ -10,7 +11,7 @@ import { accountFields, addAlias, aliasOwner, bookPrompt, cleanName, cleanWas, f
 import { askCompose, askContact, askGroupName, askMoment, captureDraft, importQuickReplies, putInBox, replyMode } from './src/outbox.js';
 import {
     isModelError, rerollPlan, withoutReply, ME, RELATION_MARKS, UNSEEN, addMinutes, appendLines, buildMyLines, buildPhoneBlock, findPhoneBlocks, formatImage, formatLine, isFeedBlock, isUserOwner, renameNote,
-    floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, recallMine, sanitizeText, setCardState, participants, settleMine, settleRelationReply, splitMembers, stripImageUrls, stripWrappers,
+    supportsText, floorSummary, canonContacts, cardFields, composeCard, lastTime, locateBlock, looksLikeNarration, markUndelivered, mayHaveBlocks, messageKind, normalizeTime, parseImage, parseLines, parseReply, recentPhoneTime, relationAt, relationView, requestMark, recallMine, sanitizeText, setCardState, participants, settleMine, settleRelationReply, splitMembers, stripImageUrls, stripWrappers,
 } from './src/parser.js';
 import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages } from './src/prompt.js';
 import { aliasUndo } from './src/undo.js';
@@ -23,7 +24,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.25.0';
+const VERSION = '0.26.0';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -390,7 +391,7 @@ async function requestReply(message, blockIndex, earlierSave, plan = null) {
         if (plan && replacement == null) throw new Error('对话已变，原回复已保留');
         const { messages, block, lines, replyAs, allowedSenders, photos: attached, slots, relation, allowCut, allowRename, nickFor } = await buildMessages(mesId, blockIndex, replacement);
         if (!current()) return;
-        const replyOptions = { allowRename, contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
+        const replyOptions = { app: block.app, allowRename, contact: replyAs, allowedSenders, aliases: senderAliases(phoneBook().book, allowedSenders), meNames: [ME, ctx.name1], threadLines: lines };
         // "我"发的、模型还没看过的图片附在 user 消息后面（OpenAI 的多模态格式）
         if (attached.length) {
             withPhotos = true;
@@ -583,6 +584,10 @@ function onSend(message, blockIndex, input, { now = false } = {}) {
     const existing = parseLines(block.body);
     const mine = Array.isArray(input) ? input : buildMyLines(input, existing);
     if (!mine.length) return;
+    if (mine.some(line => !supportsText(block.app, line.text))) {
+        notify('info', '这个平台不支持该消息类型，请换个平台或改发文字');
+        return false;
+    }
     // "我"写的 [图片：画面描述]、[表情包：样子]：发出去就开始画；库里有的表情包直接带上图
     const drawing = getSettings().imageEnabled;
     const firstSlot = blockImages(block).length;
@@ -1106,6 +1111,7 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
     if (!settings.enabled) throw new Error('互动手机没启用，先到设置里打开');
     if (ctx.characterId === undefined && !ctx.groupId) throw new Error('先打开一段聊天');
     if (document.body.dataset.generating) throw new Error('主 AI 正在写，等它写完再发');
+    app = appName(app);
     const current = storyOrigin();
     const typed = String(to ?? '').replace(/["<>\r\n]/g, '').trim();
     if (!typed) throw new Error('还没写发给谁');
@@ -1155,7 +1161,10 @@ async function startThread({ to, app, members = [], text, file = null, photoNote
         const key = threadKey({ ...b, members: roster });
         return requested ? groups.get(key) === requested : key === threadKey({ app: b.app, contact, members });
     })) || null;
-    const useApp = live?.app || app || settings.composeApp || '微信';
+    const useApp = appName(live?.app || app || settings.composeApp || '微信');
+    if (String(text ?? '').split(/\r?\n/).some(line => !supportsText(useApp, line.trim()))) {
+        throw new Error('这个平台不支持该消息类型，请换个平台或改发文字');
+    }
     // 和这个人现在的关系（拉黑 / 删除），群聊没有
     const relation = members.length || (live && participants(live, parseLines(live.body), ctx.name1).group) ? null : relationAt(ctx.chat, lastId, { contact, app: useApp, userName: ctx.name1 });
     // 对方收得到吗：被对方拉黑 / 删除着、或者我发的只是一条好友申请时，回短信的模型不用回这几句话
@@ -1260,7 +1269,7 @@ async function phoneCommand(args, value) {
         if (fromBox && (!direct || looksLikeNarration(boxText))) narration = boxText;
         else if (fromBox) text = boxText;
         let to = arg(args?.to);
-        let app = arg(args?.app);
+        let app = appName(arg(args?.app));
         let members = splitMembers(arg(args?.members));
         let reply = replyMode(arg(args?.reply));
         let file = null;
@@ -1287,6 +1296,12 @@ async function phoneCommand(args, value) {
             || choices.find(c => c.aliases?.has(preset) && (!app || c.app === app));
         if (!app) app = known?.app ?? '';
         if (!members.length) members = known?.members ?? [];
+        if (!allows(app || settings.composeApp, kind)) {
+            if (arg(args?.app) || (to && ready)) throw new Error('这个平台不支持该消息类型，请换个平台或改发文字');
+            // 上次用短信，本次点了「红包」等快捷回复：仍让用户在弹窗选平台。
+            app = '微信';
+            members = splitMembers(arg(args?.members));
+        }
         if (!to || !ready) {
             const picked = await askCompose({
                 contacts: choices, to: preset, app: app || settings.composeApp || '微信', members, kind,

@@ -1,5 +1,6 @@
 // 拼独立 API 的 prompt：插件预设 + 角色卡 + 世界书 + 最近 N 楼正文 + 本线程。
 
+import { platform } from './platforms.js';
 import { groupDirectory, rememberThread, sameThread, threadKey, trimThread } from './threads.js';
 import { photoPlan } from './image-slots.js';
 import { lookNames, splitNames } from './compose.js';
@@ -186,7 +187,8 @@ export async function buildMessages(mesId, blockIndex, replacement) {
 
     const system = [fill(settings.preset?.trim() || DEFAULT_PRESET)];
     let ruleNo = 6;
-    if (settings.imageEnabled) {
+    const channel = platform(block.app).id;
+    if (settings.imageEnabled && channel !== 'sms') {
         ruleNo = 7;
         system[0] += `\n${fill(settings.imageRule?.trim() || DEFAULT_IMAGE_RULE)}`;
         // 配了长相的人由插件补长相，模型只要写出名字；没配的得模型自己写清外貌
@@ -196,7 +198,15 @@ export async function buildMessages(mesId, blockIndex, replacement) {
             : '\n   画面里有人物时，把男女和外貌都写清楚。';
         if (settings.stickerEnabled !== false) system[0] += `\n   ${STICKER_RULE}`;
     }
-    if (settings.cardsEnabled) system[0] += `\n${ruleNo++}. ${CARD_RULE}`;
+    if (channel === 'sms') {
+        system[0] += `\n${ruleNo++}. 短信只发简短文字${settings.cardsEnabled ? '或单独一条 [链接：标题｜说明]' : ''}。`;
+    } else if (settings.cardsEnabled) {
+        const rule = channel === 'imessage'
+            ? '除文字外，可单独发 [语音：原话] [定位：地点｜地址] [音乐：歌名｜歌手] [链接：标题｜说明]，不发红包或转账。'
+            : channel === 'alipay' ? CARD_RULE.replace('六种', '五种').replace('　[音乐：歌名｜歌手]', '').replace('、分享正在听的歌', '') : CARD_RULE;
+        system[0] += `\n${ruleNo++}. ${rule}`;
+        if (channel === 'qq' && !group) system[0] += ' QQ 也可单独发 [戳一戳]。';
+    }
     if (group) system[0] += `\n${ruleNo++}. ${fill(groupRule(contact, roster, allowRename))}`;
     // 网名：对方和"我"在这个 app 上叫什么（备注是 user 私下起的，对方不知道，不给）
     const { book, myNick } = phoneBook();

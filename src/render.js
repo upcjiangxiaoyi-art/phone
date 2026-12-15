@@ -1,5 +1,6 @@
 // 把楼层正文里的 <phone> 画成面板。mes 原文不动，只换这一楼 .mes_text 里的 DOM。
 
+import { allows, menuItems, platform } from './platforms.js';
 import { matchDrafts, panelKey } from './runtime.js';
 import { groupAt } from './threads.js';
 import { parseFeed } from './feed.js';
@@ -209,7 +210,7 @@ function cardBubble(line, { mine, app, index, actionable }) {
         head = amount ? `¥${amount}` : title;
         sub = note || (mine ? '你发起了一笔转账' : '转账给你');
         const status = state ? (mine && state === '已收款' ? '已被接收' : mine ? '已被退还' : state) : (mine ? '待对方收款' : '待收款');
-        foot = `${wechat ? '微信转账' : '转账'} · ${status}`;
+        foot = `${wechat ? '微信转账' : platform(app).id === 'alipay' ? '支付宝转账' : '转账'} · ${status}`;
     } else if (kind === 'redpacket') {
         head = note || DEFAULT_GREETING;
         // 对方的红包拆开前不知道多少钱
@@ -379,6 +380,8 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
         }
         const mine = isMine(line, block, userName);
         const row = el('div', `stphone-row ${mine ? 'stphone-row--me' : 'stphone-row--them'}`);
+        const poke = block.app === 'QQ' && !showNames && line.text === '[戳一戳]';
+        if (block.app === 'QQ' && !line.recalled && !poke) row.dataset.initial = Array.from(mine ? userName || ME : show(line.sender))[0] || '·';
         if (actionable) row.dataset.line = String(offset + index);
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
@@ -389,7 +392,10 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, actio
             wrap.append(label);
         }
         let bubble;
-        if (line.recalled) {
+        if (poke) {
+            row.classList.add('stphone-recalled');
+            bubble = el('div', 'stphone-note', mine ? '你戳了戳对方' : `${show(line.sender)}戳了戳你`);
+        } else if (line.recalled) {
             row.classList.add('stphone-recalled');
             bubble = el('div', 'stphone-note', `${mine ? '你' : show(line.sender)}撤回了一条消息${line.text.slice(4, -1)}`);
         } else if (line.image) bubble = imageBubble(line, images ?? {});
@@ -579,6 +585,10 @@ function paintPanel(root, mesId, message, block) {
     const show = nameShower(block, ctx.name1, root);
     const lastShown = paintHistory(root, body, lines, block, ctx.name1, { showNames, images, actionable, names, voices: st.voices, relation, show });
     const children = [];
+    if (block.app === 'iMessage' && lines.length && isMine(lines.at(-1), block, ctx.name1)
+        && !lines.at(-1).recalled && (!relation || relation.view === 'normal')) {
+        children.push(el('div', 'stphone-receipt', '已发送'));
+    }
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     // 发出去了，对方还没开始回：这会儿接着发就是连发
     if (st.waiting && !st.pending) {
@@ -623,6 +633,8 @@ function paintPanel(root, mesId, message, block) {
     const groupTitle = group && own && !st.pending
         ? (actionable ? groupAt(ctx, block.index)?.name : groupChanges(lines, names).at(-1)) : '';
     const display = group ? groupTitle || block.contact : show(block.contact);
+    const avatar = root.querySelector('.stphone-monogram');
+    if (avatar) avatar.textContent = Array.from(display || block.app)[0];
     title.textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${display || block.app}${headcount}`;
     const editable = !!block.contact && own && (!group || (actionable && !st.pending && !!groupTitle));
     title.classList.toggle('stphone-title--tap', editable);
@@ -634,7 +646,8 @@ function paintPanel(root, mesId, message, block) {
     }
     const sendBtn = root.querySelector('.stphone-send');
     if (sendBtn) {
-        sendBtn.textContent = st.pending ? '停止' : '发送';
+        sendBtn.textContent = st.pending ? '停止' : avatar ? '↑' : '发送';
+        sendBtn.setAttribute('aria-label', st.pending ? '停止' : '发送');
         sendBtn.classList.toggle('stphone-send--stop', !!st.pending);
     }
     // 我把对方拉黑 / 删除了：输入框换成一条提示，带一个撤回的按钮
@@ -764,7 +777,7 @@ const COMPOSE = [
 /**
  * @param {{view: () => string, act: (kind: string, note?: string) => void} | null} [relation] 单聊才有：拉黑、删除好友、发朋友验证
  */
-function buildTray(send, members, mention, sendPhoto, relation = null) {
+function buildTray(send, members, mention, sendPhoto, relation = null, app = '') {
     const tray = el('div', 'stphone-tray');
     tray.hidden = true;
     const photoForm = () => {
@@ -956,16 +969,26 @@ function buildTray(send, members, mention, sendPhoto, relation = null) {
         sticker.dataset.trayKind = 'sticker';
         sticker.append(el('span', 'stphone-tray-icon', '😀'), el('span', '', '表情包'));
         sticker.addEventListener('click', stickerForm);
-        row.append(photo, sticker);
-        for (const item of COMPOSE) {
+        if (allows(app, 'image')) row.append(photo);
+        if (allows(app, 'sticker')) row.append(sticker);
+        const people = members();
+        if (app === 'QQ' && !people.length) {
+            const poke = el('button', 'stphone-tray-chip');
+            poke.type = 'button';
+            poke.append(el('span', 'stphone-tray-icon', '☞'), el('span', '', '戳一戳'));
+            poke.onclick = () => { if (send('[戳一戳]')) close(); };
+            row.append(poke);
+        }
+        for (const item of menuItems(app, COMPOSE)) {
             const chip = el('button', 'stphone-tray-chip');
             chip.type = 'button';
             chip.append(el('span', 'stphone-tray-icon', item.icon), el('span', '', item.label));
             chip.addEventListener('click', () => form(item));
-            row.append(chip);
+            chip.dataset.trayKind = item.kind;
+            if (app === '支付宝' && item.kind === 'transfer') row.prepend(chip);
+            else row.append(chip);
         }
         tray.replaceChildren(row);
-        const people = members();
         // 单聊里还能拉黑、删除对方（已经拉黑 / 删除了的时候输入栏整个换掉了，到不了这里）
         if (!people.length && relation) {
             for (const [kind, icon, label] of [['block', '🚫', '拉黑'], ['delete', '🗑', '删除好友']]) {
@@ -1507,6 +1530,8 @@ function buildPanel(mesId, message, block) {
     let mention = null;
     let askRequest = null;
     const root = el('div', 'stphone');
+    root.dataset.platform = platform(block.app).id;
+    const ios = ['sms', 'imessage'].includes(root.dataset.platform);
     root.dataset.app = block.app;
     root.dataset.block = String(block.index);
     if (canReply) root.dataset.canReply = '1';
@@ -1514,6 +1539,7 @@ function buildPanel(mesId, message, block) {
 
     const head = el('div', 'stphone-head');
     head.append(el('span', 'stphone-app', block.app), el('span', 'stphone-title', block.contact || block.app));
+    if (ios) head.append(el('span', 'stphone-monogram'));
     head.append(el('span', 'stphone-badge', live ? '' : (canReply ? '旧楼 · 只读' : '只读')));
     root.append(head, el('div', 'stphone-body'));
 
@@ -1527,7 +1553,7 @@ function buildPanel(mesId, message, block) {
         input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
         keepInputVisible(input);
         input.rows = 1;
-        input.placeholder = '发消息…';
+        input.placeholder = ios ? block.app : '发消息…';
         input.value = st.draft;
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
         const send = el('button', 'stphone-send', '发送');
@@ -1559,11 +1585,11 @@ function buildPanel(mesId, message, block) {
             await handlers.onSendPhoto(message, block.index, file, caption);
         }, {
             act: (kind, note) => handlers.onRelation(message, block.index, kind, note),
-        });
+        }, block.app);
         askRequest = requestForm;
         const plus = el('button', 'stphone-plus', '＋');
         plus.type = 'button';
-        plus.title = '图片、表情包、语音、定位、转账、红包、音乐、链接';
+        plus.title = block.app + ' · 更多操作';
         plus.addEventListener('click', toggle);
         foot.append(plus, host, send);
         // 拉黑 / 删除了对方时，这一条顶替输入栏
@@ -1572,7 +1598,7 @@ function buildPanel(mesId, message, block) {
         // user 自己发起的对话记在 user 楼层里，那里没有重 roll
         root.append(tray, foot, bar);
         bindMessageActions(root, message, block.index, input);
-        if (!message.is_user) root.append(el('div', 'stphone-hint', '重 roll 这一楼会丢掉这里的短信'));
+        if (!message.is_user) root.append(el('div', 'stphone-hint', '酒馆重 Roll 整楼会丢掉这里的消息'));
 
         const submit = () => {
             if (blockState(message, block.index).pending) return;
