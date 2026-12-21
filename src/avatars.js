@@ -1,7 +1,7 @@
 // 只处理显示。发送者、聊天归属和生图用的 face 都不改。
 import { splitNames } from './compose.js';
 import { findContact } from './names.js';
-import { isUserOwner, ME } from './parser.js';
+import { isLocalImageUrl, isUserOwner, ME } from './parser.js';
 
 // 「我」随手机主人变化，和气泡在左还是在右无关。
 export function phoneSender(sender, owner, userName) {
@@ -29,8 +29,19 @@ function cardAvatar(ctx, name) {
     return '';
 }
 
-/** 每个面板每次绘制只查一次同名发送者。返回的地址只来自酒馆缩略图接口。 */
-export function avatarLookup(ctx, { book, myNick }, { owner, contact, members, group } = {}, persona = '', urls = new Map()) {
+// 头像只在本酒馆的扩展设置里保存路径。卡、酒馆群聊、固定账号分别隔开。
+export function avatarKey(scope, id) {
+    if (!scope?.id || !['group', 'card'].includes(scope.kind) || !id) return '';
+    return JSON.stringify([scope.kind, scope.id, id]);
+}
+
+export function validAvatarPath(url) {
+    return typeof url === 'string' && url.startsWith('/') && isLocalImageUrl(url)
+        && /\/phone_avatars\/phone_avatar_[a-z0-9_]+\.jpe?g$/i.test(url);
+}
+
+/** 一次绘制按署名缓存头像。只有确定了固定账号才允许自定义。 */
+export function avatarDetails(ctx, { book, myNick, scope, customAvatars }, { owner, contact, members, group } = {}, persona = '', faces = new Map()) {
     const account = !group && !members?.length && contact ? findContact(book, contact) : null;
     const thumbnail = (type, id) => {
         if (!id || id === 'none') return '';
@@ -61,10 +72,16 @@ export function avatarLookup(ctx, { book, myNick }, { owner, contact, members, g
         if (entry && id !== name && entry !== account && book.some(other =>
             other !== entry && splitNames(other?.name)[0] !== id && findContact([other], name))) return '';
         // 小号只用指定头像或账号自己的卡，不能拿所属人物或借用照片破坏马甲。
-        return thumbnail('avatar', cardAvatar(ctx, entry?.avatarName || id || name));
+        const key = avatarKey(scope, id || name);
+        const custom = key && customAvatars?.[key];
+        const fallback = thumbnail('avatar', cardAvatar(ctx, entry?.avatarName || id || name));
+        return { key, account: id || name, fallback, url: validAvatarPath(custom) ? custom : fallback };
     }
     return sender => {
-        if (!urls.has(sender)) urls.set(sender, resolve(sender));
-        return urls.get(sender);
+        if (!faces.has(sender)) {
+            const result = resolve(sender);
+            faces.set(sender, typeof result === 'string' ? { key: '', url: result } : result);
+        }
+        return faces.get(sender);
     };
 }

@@ -4,9 +4,9 @@ import { allows, menuItems, platform } from './platforms.js';
 import { matchDrafts, panelKey } from './runtime.js';
 import { groupAt } from './threads.js';
 import { parseFeed } from './feed.js';
-import { phoneBook } from './looks.js';
+import { lookScope, phoneBook } from './looks.js';
 import { displayName } from './names.js';
-import { avatarLookup, phoneSender } from './avatars.js';
+import { avatarDetails, phoneSender } from './avatars.js';
 import { rerollStart, canRecall, groupChanges, formatLine, quotePrefix, DEFAULT_GREETING, ME, findPhoneBlocks, formatCard, formatImage, isFeedBlock, isLocalImageUrl, isMine, isUserOwner, mayHaveBlocks, parseAmount, parseLines, parseRelation, relationAt, replaceBlocks, splitMentions, systemText } from './parser.js';
 import { parseScreen } from './screens.js';
 import { renderScreen } from './screenview.js';
@@ -66,7 +66,7 @@ export function resetFloorState(message, cancelWait) {
     floorStates.delete(message);
 }
 
-let handlers = { onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onContact() {}, onRetry() {}, onReroll() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
+let handlers = { onAvatar() {}, onSend() {}, onTyping() {}, onReplyNow() {}, onRelation() {}, onContact() {}, onRetry() {}, onReroll() {}, onStop() {}, onImage() {}, onZoom() {}, onCard() {}, async onSendPhoto() {}, onLike() {}, onComment() {} };
 let highlightCode = null;
 
 export function setHandlers(h) {
@@ -263,8 +263,20 @@ export function isGroup(block, lines, userName) {
 // 只记录真正显示过的名字和头像，改备注、换头像时不碰无关面板。
 const panelNames = new WeakMap();
 
+function avatarBook() {
+    return { ...phoneBook(), scope: lookScope(), customAvatars: getSettings().customAvatars };
+}
+
+function sameFaces(entries, faceFor) {
+    for (const [name, old] of entries) {
+        const next = faceFor(name);
+        if (next.url !== old.url || next.key !== old.key || next.fallback !== old.fallback) return false;
+    }
+    return true;
+}
+
 function panelPeople(block, ctx, root, group = false) {
-    const options = { ...phoneBook(), own: isUserOwner(block.owner, ctx.name1) };
+    const options = { ...avatarBook(), own: isUserOwner(block.owner, ctx.name1) };
     const seen = new Map();
     const faces = new Map();
     const { owner, contact, members } = block;
@@ -274,7 +286,7 @@ function panelPeople(block, ctx, root, group = false) {
         if (!seen.has(name)) seen.set(name, shownName(name, options));
         return seen.get(name);
     };
-    return { show, avatarUrl: avatarLookup(ctx, options, panel, handlers.persona?.(), faces) };
+    return { show, faceFor: avatarDetails(ctx, options, panel, handlers.persona?.(), faces) };
 }
 
 function shownName(name, options) {
@@ -284,7 +296,7 @@ function shownName(name, options) {
 
 export function repaintContacts(changed) {
     const ctx = getContext();
-    const book = phoneBook();
+    const book = avatarBook();
     const views = [{ ...book, own: false }, { ...book, own: true }];
     for (const root of document.querySelectorAll('#chat .mes[mesid] .stphone[data-block]')) {
         const previous = panelNames.get(root);
@@ -294,9 +306,9 @@ export function repaintContacts(changed) {
         const options = views[Number(previous.own)];
         const index = Number(root.dataset.block);
         const renamed = changed.has(message) && previous.contact !== findPhoneBlocks(message.mes)[index]?.contact;
-        const avatarUrl = avatarLookup(ctx, book, previous, handlers.persona?.());
+        const faceFor = avatarDetails(ctx, book, previous, handlers.persona?.());
         if (renamed || previous.userName !== ctx.name1 || [...previous.seen].some(([name, value]) => shownName(name, options) !== value)
-            || [...previous.faces].some(([name, url]) => avatarUrl(name) !== url)) {
+            || !sameFaces(previous.faces, faceFor)) {
             refreshPanel(message, index);
         }
     }
@@ -338,7 +350,7 @@ function relationText(rel, contact) {
     return `你已添加了${who}，现在可以开始聊天了。`;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, avatarUrl, facePool, actionable = false, names = [], voices = null, relation = null, offset = 0, show = (name) => name }) {
+function buildRows(lines, block, userName, { showNames, lastShown, images, faceFor, facePool, actionable = false, names = [], voices = null, relation = null, offset = 0, show = (name) => name }) {
     const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
@@ -430,7 +442,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, avata
         row.append(wrap);
         if (!line.recalled && !poke) {
             const sender = phoneSender(line.sender, block.owner, userName);
-            const face = avatarNode(show(sender), avatarUrl(line.sender), facePool);
+            const face = avatarNode(show(sender), faceFor(line.sender), facePool);
             if (mine) row.append(face);
             else row.prepend(face);
         }
@@ -463,7 +475,7 @@ export function refreshPreview(message, index) {
 }
 
 // 模型有时会回退、改写已输出的行。保留相同的前缀，时间标签与气泡一起增删。
-function chatPreview(body, block, user, baseNames, names, showNames, show, avatarUrl, lastShown) {
+function chatPreview(body, block, user, baseNames, names, showNames, show, faceFor, lastShown) {
     const rows = [];
     const typing = typingRow();
     return (lines, initial = false) => {
@@ -492,7 +504,7 @@ function chatPreview(body, block, user, baseNames, names, showNames, show, avata
         for (const old of rows.splice(i)) for (const node of old.nodes) node.remove();
         for (; i < lines.length; i++) {
             const line = lines[i];
-            const built = buildRows([line], block, user, { showNames, names, show, avatarUrl, lastShown: rows.at(-1)?.lastShown ?? lastShown });
+            const built = buildRows([line], block, user, { showNames, names, show, faceFor, lastShown: rows.at(-1)?.lastShown ?? lastShown });
             rows.push({ line, nodes: [...built.frag.childNodes], lastShown: built.lastShown });
             body.insertBefore(built.frag, typing.parentNode ? typing : null);
         }
@@ -512,7 +524,7 @@ function paintHistory(root, body, lines, block, user, options) {
     const signature = JSON.stringify([images.st.key, names, relation, images.canGenerate, !!getSettings().voiceShowText]);
     let append = actionable && prev?.signature === signature && prev.end.parentNode === body
         && prev.lines.length <= lines.length && prev.labels.every(([name, old]) => show(name) === old)
-        && prev.faces.every(([name, old]) => options.avatarUrl(name) === old);
+        && sameFaces(prev.faces, options.faceFor);
     let slot = 0;
     const patches = [];
     if (append) {
@@ -597,8 +609,8 @@ function paintPanel(root, mesId, message, block) {
     if (!actionable || group) st.relation = null;
     else if (!st.pending || !st.relation) st.relation = relationAt(ctx.chat, mesId, { contact: block.contact, app: block.app, userName: ctx.name1, blockIndex: block.index });
     const relation = st.relation;
-    const { show, avatarUrl } = panelPeople(block, ctx, root, group);
-    const lastShown = paintHistory(root, body, lines, block, ctx.name1, { showNames, images, actionable, names, voices: st.voices, relation, show, avatarUrl });
+    const { show, faceFor } = panelPeople(block, ctx, root, group);
+    const lastShown = paintHistory(root, body, lines, block, ctx.name1, { showNames, images, actionable, names, voices: st.voices, relation, show, faceFor });
     const children = [];
     if (block.app === 'iMessage' && lines.length && isMine(lines.at(-1), block, ctx.name1)
         && !lines.at(-1).recalled && (!relation || relation.view === 'normal')) {
@@ -633,7 +645,7 @@ function paintPanel(root, mesId, message, block) {
     }
     if (children.length) body.append(...children);
     if (st.pending) {
-        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, avatarUrl, lastShown);
+        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, faceFor, lastShown);
         previews.set(root, { text: message.mes, user: ctx.name1, controller: st.pending, update });
         update(st.preview, true);
     } else previews.delete(root);
@@ -650,8 +662,8 @@ function paintPanel(root, mesId, message, block) {
     const display = group ? groupTitle || block.contact : show(block.contact);
     const avatar = root.querySelector('.stphone-monogram');
     if (avatar) {
-        const url = group ? '' : avatarUrl(block.contact);
-        if (url) avatar.replaceChildren(avatarNode(display, url, imagePool(avatar, 'img')));
+        const face = !group && faceFor(block.contact);
+        if (face?.url || face?.key) avatar.replaceChildren(avatarNode(display, face, imagePool(avatar, 'img')));
         else avatar.textContent = Array.from(display || block.app)[0];
     }
     title.textContent = st.pending ? (group ? '有人正在输入…' : '对方正在输入…') : `${display || block.app}${headcount}`;
@@ -1163,9 +1175,24 @@ function hueOf(name) {
     return h;
 }
 
-function avatarNode(name, url, pool) {
-    const box = el('span', 'stphone-avatar', [...String(name)][0] ?? '?');
-    box.setAttribute('aria-hidden', 'true');
+// 头像按钮只改个人显示，不触发气泡长按或评论回复。
+const avatarTargets = new WeakMap();
+function editAvatar(event) {
+    event.stopPropagation();
+    const target = avatarTargets.get(event.currentTarget);
+    if (target) handlers.onAvatar(target.name, target.face);
+}
+
+function avatarNode(name, face, pool) {
+    const { key, url } = face;
+    const box = el(key ? 'button' : 'span', 'stphone-avatar', [...String(name)][0] ?? '?');
+    if (key) {
+        box.type = 'button';
+        box.title = '设置' + name + '的头像';
+        box.setAttribute('aria-label', box.title);
+        avatarTargets.set(box, { name, face });
+        box.addEventListener('click', editAvatar);
+    } else box.setAttribute('aria-hidden', 'true');
     box.style.setProperty('--stphone-avatar-hue', String(hueOf(name)));
     if (!url) return box;
     let img = pool?.get(url)?.pop();
@@ -1176,8 +1203,11 @@ function avatarNode(name, url, pool) {
         img.decoding = 'async';
         img.src = url;
     }
-    // 头像文件没了就露出下面的首字
-    img.onerror = () => img.remove();
+    // 自选图片丢失时还有酒馆头像，再失败才露出首字。
+    img.onerror = () => {
+        if (face.fallback && img.getAttribute('src') !== face.fallback) img.src = face.fallback;
+        else img.remove();
+    };
     box.append(img);
     return box;
 }
@@ -1196,9 +1226,9 @@ function paintFeed(root, mesId, message, block) {
     const faces = imagePool(body, '.stphone-avatar img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const isMe = (name) => name === ME || name === ctx.name1;
-    const { show: display, avatarUrl } = panelPeople(block, ctx, root);
+    const { show: display, faceFor } = panelPeople(block, ctx, root);
     const show = (name) => display(phoneSender(name, block.owner, ctx.name1));
-    const avatar = (name) => avatarNode(show(name), avatarUrl(name), faces);
+    const avatar = (name) => avatarNode(show(name), faceFor(name), faces);
     const who = (name) => el('span', 'stphone-post-who', show(name));
     const commentNode = (c, { replyable }) => {
         const row = el('div', 'stphone-post-comment');
@@ -1430,12 +1460,12 @@ function paintScreen(root, message, block) {
     const faces = imagePool(body, '.stphone-avatar img');
     const images = { st, pool, canGenerate: !!getSettings().imageEnabled };
     const top = body.scrollTop;
-    const { avatarUrl } = panelPeople(block, ctx, root);
+    const { faceFor } = panelPeople(block, ctx, root);
     body.replaceChildren(...renderScreen(block.screen, parseScreen(block.screen, block.body), {
         photo: (image) => imageBubble({ image }, images),
         avatar: (name, imageOnly = false) => {
-            const url = avatarUrl(name);
-            return imageOnly && !url ? null : avatarNode(name || '?', url, faces);
+            const face = faceFor(name);
+            return imageOnly && !face.url ? null : avatarNode(name || '?', face, faces);
         },
     }));
     body.scrollTop = top;
@@ -1514,6 +1544,7 @@ function bindMessageActions(root, message, index, input) {
     }, { passive: true });
     for (const type of ['pointerup', 'pointercancel', 'pointerleave']) body.addEventListener(type, cancel, { passive: true });
     body.addEventListener('contextmenu', e => {
+        if (e.target.closest('.stphone-avatar')) return;
         const row = e.target.closest('.stphone-row[data-line]');
         if (!row || root.classList.contains('stphone--frozen')) return;
         e.preventDefault();

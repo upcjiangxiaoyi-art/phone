@@ -1,6 +1,7 @@
 // 互动手机：把主 AI 正文里的 <phone> 标签画成可回复的手机面板。
 // 数据只存在楼层正文里：user 发的消息和对方的回复都追加回该楼的 <phone> 块。
 
+import { changeAvatar } from './src/avatar-editor.js';
 import { allows, appName } from './src/platforms.js';
 import { fetchCustomModels, generate } from './src/api.js';
 import { atelierPresets, atelierReferenceSets, generateImage, getAtelier, photoDataUrl, saveUserPhoto } from './src/images.js';
@@ -24,7 +25,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.27.0';
+const VERSION = '0.28.0';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -1558,6 +1559,17 @@ async function editGroupName(message, index) {
     }
 }
 
+// 只重画受影响的面板。换头像不用重写旧楼、更新通讯录提示词或导出角色卡。
+async function onAvatar(name, face) {
+    try {
+        if (!await changeAvatar(name, face)) return;
+        if (getSettings().enabled) repaintContacts(new Set());
+        notify('success', '头像已更新');
+    } catch (err) {
+        notify('warning', String(err?.message ?? err));
+    }
+}
+
 /** user 点了单聊的标题：改备注、起网名，存进这张卡（群聊存进这个群）的通讯录。 */
 async function onContact(message, blockIndex) {
     const ctx = getContext();
@@ -1859,6 +1871,7 @@ async function init() {
         onReplyNow: replyNow,
         onRelation,
         onContact,
+        onAvatar,
         onRetry: (message, blockIndex) => {
             const st = blockState(message, blockIndex);
             if (st.retryRoll) return onReroll(message, blockIndex);
@@ -1876,6 +1889,7 @@ async function init() {
     });
     mountSettings({
         version: VERSION,
+        onAvatar,
         onChange: (key) => {
             if (key === 'skin' || key === 'panelHeight') applySkin();
             // 开关生图后，描述卡片上"点这里生成"的提示要跟着变

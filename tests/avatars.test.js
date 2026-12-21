@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { avatarLookup, phoneSender } from '../src/avatars.js';
+import { changeAvatar, cropSquare } from '../src/avatar-editor.js';
+import { avatarDetails, avatarKey, phoneSender, validAvatarPath } from '../src/avatars.js';
 import { accountFields } from '../src/names.js';
 import { findPhoneBlocks } from '../src/parser.js';
+
+function avatarLookup(...args) {
+    const face = avatarDetails(...args);
+    return sender => face(sender).url;
+}
 
 const book = [
     { name: '严晋/晋', nick: '小鹿男', remark: '严经理', was: ['旧名字'] },
@@ -92,4 +98,75 @@ test('长聊天同一人只查一次，缩略图服务缺失或异常时仍能�
     assert.equal(avatarLookup(ctx, contacts)('我'), '');
     ctx.characters[1].avatar = 'none';
     assert.equal(avatarLookup(ctx, contacts)('严晋'), '');
+});
+
+const photo = '/user/images/phone_avatars/phone_avatar_1234_abcd.jpg';
+const scope = { kind: 'card', id: 'boss.png' };
+
+test('自选头像优先，跨平台沿用固定账号，不跟随网名或借用照片串到其他账号', () => {
+    const ctx = context();
+    const customAvatars = { [avatarKey(scope, '蹦跳贵公子')]: photo };
+    const options = { ...contacts, scope, customAvatars };
+    for (const app of ['微信', 'QQ', '短信', '支付宝', '小红书', '抖音', '微博']) {
+        const get = avatarDetails(ctx, options, { app });
+        assert.equal(get('小鹿').url, photo);
+        assert.equal(get('蹦跳贵公子').url, photo);
+        assert.equal(get('严晋').url, 'avatar/boss.png');
+        assert.equal(get('小鹿').fallback, 'avatar/friend.png');
+    }
+    const dm = avatarDetails(ctx, options, { contact: '蹦跳贵公子' });
+    assert.equal(dm('严晋').url, photo);
+    delete customAvatars[dm('严晋').key];
+    assert.equal(avatarDetails(ctx, options)('小鹿').url, 'avatar/friend.png');
+});
+
+test('没有角色卡的 NPC 可以换头像，按卡、酒馆群聊与固定账号隔离，改备注和刷新仍保留', () => {
+    const ctx = context();
+    const options = { ...contacts, scope, customAvatars: {} };
+    const original = avatarDetails(ctx, options)('石丁冬');
+    assert.equal(original.url, '');
+    assert.ok(original.key);
+    options.customAvatars[original.key] = photo;
+    options.book = [...book, { name: '石丁冬/丁冬', remark: '冬冬', nick: '丁', was: ['旧名'] }];
+    const after = avatarDetails(ctx, JSON.parse(JSON.stringify(options)));
+    for (const sender of ['冬冬', '石丁冬', '丁冬', '丁', '旧名']) assert.equal(after(sender).url, photo);
+    assert.equal(after('石头').url, '');
+    for (const other of [{ kind: 'group', id: scope.id }, { kind: 'card', id: 'other.png' }]) {
+        assert.equal(avatarDetails(ctx, { ...options, scope: other })('冬冬').url, '');
+    }
+    assert.equal(avatarKey({ kind: 'none', id: '' }, '石丁冬'), '');
+});
+
+test('当前人设和匿名用户不开放头像按钮，角色手机里的「我」取角色的账号', () => {
+    const opts = { ...contacts, scope };
+    const get = avatarDetails(context(), opts);
+    for (const sender of ['我', '衣翩翩', '小水母', 'user', '匿名用户', '?']) assert.equal(get(sender).key, '');
+    assert.equal(avatarDetails(context(), opts, { owner: '严晋' })('我').key, avatarKey(scope, '严晋'));
+});
+
+test('只读酒馆头像目录里的自选小图，标记或链接不能覆盖默认头像', () => {
+    assert.equal(validAvatarPath(photo), true);
+    for (const raw of ['https://example.test' + photo, '/' + photo, '/user/images/other.jpg', '/user/../images' + photo, 'data:image/jpeg;base64,abc', null]) {
+        assert.equal(validAvatarPath(raw), false);
+        const customAvatars = { [avatarKey(scope, '严晋')]: raw };
+        assert.equal(avatarDetails(context(), { ...contacts, scope, customAvatars })('严晋').url, 'avatar/boss.png');
+    }
+});
+
+test('竖图上下移动、横图左右移动，方图原样取景', () => {
+    assert.deepEqual(cropSquare(320, 1000, 0), { x: 0, y: 0, size: 320 });
+    assert.deepEqual(cropSquare(320, 1000, 100), { x: 0, y: 680, size: 320 });
+    assert.deepEqual(cropSquare(1000, 320, 50), { x: 340, y: 0, size: 320 });
+    assert.deepEqual(cropSquare(400, 400, 50), { x: 0, y: 0, size: 400 });
+});
+
+test('旧卡残留的头像按钮不能改变新卡的设置', async t => {
+    const ctx = context();
+    ctx.extensionSettings = {};
+    globalThis.SillyTavern = { getContext: () => ctx };
+    t.after(() => { delete globalThis.SillyTavern; });
+    const target = avatarDetails(ctx, { ...contacts, scope })('石丁冬');
+    ctx.characterId = 0;
+    await assert.rejects(changeAvatar('石丁冬', target), /已切换/);
+    assert.deepEqual(ctx.extensionSettings, {});
 });

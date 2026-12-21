@@ -62,6 +62,7 @@ export const defaults = Object.freeze({
     stickerBook: null, // 表情包库：{ 样子的描述: 图片地址 }，最近用的在后面，最多 200 个
     imageLooks: [], // 所有卡通用的人物 [{ name: '斯长留/长留', look: '长相描述', ref: '' | 'character' | 画笺参考图组 id }]；每张卡自己的人物存在卡里，见 looks.js
     imageLooksByGroup: null, // 群聊自己的人物：{ 群 id: [同上] }
+    customAvatars: null, // 当前用户私有的头像路径，按角色卡 / 酒馆群聊和固定账号隔开
     contactsByGroup: null, // 群聊自己的通讯录：{ 群 id: [{ name: 本名, nick: 网名, remark: 备注 }] }；每张卡的存在卡里
     userNicks: null, // user 自己的网名：{ 人设名: 网名 }
     contactsInject: true, // 把网名和备注告诉主 AI
@@ -103,6 +104,7 @@ export function getSettings() {
     if (OLD_IMAGE_RULES.includes(s.imageRule)) s.imageRule = DEFAULT_IMAGE_RULE;
     if (!Array.isArray(s.imageLooks)) s.imageLooks = [];
     if (!s.imageLooksByGroup || typeof s.imageLooksByGroup !== 'object' || Array.isArray(s.imageLooksByGroup)) s.imageLooksByGroup = {};
+    if (!s.customAvatars || typeof s.customAvatars !== 'object' || Array.isArray(s.customAvatars)) s.customAvatars = {};
     if (!s.contactsByGroup || typeof s.contactsByGroup !== 'object' || Array.isArray(s.contactsByGroup)) s.contactsByGroup = {};
     if (!s.userNicks || typeof s.userNicks !== 'object' || Array.isArray(s.userNicks)) s.userNicks = {};
     return s;
@@ -256,7 +258,8 @@ const HTML = `
 
       </section>
       <section data-section="通讯录" hidden>
-      <h4>通讯录（网名和备注）</h4>
+      <h4>通讯录（头像、网名和备注）</h4>
+      <small>点聊天或评论里的头像就能选图片，没角色卡也可以。自定义头像保存在你的酒馆里，同一张卡或酒馆群聊内的各平台共用，不随角色卡导出。</small>
       <small>微信、QQ 上每个人都有自己起的网名，你也可以给他们改备注。手机面板上显示的是：备注 &gt; 网名 &gt; 本名。正文里的手机标签照旧写本名，什么都不用改。在聊天里点手机面板的标题也能改。</small>
       <label><span id="stphone_my_nick_label">你的网名</span><input class="text_pole" type="text" id="stphone_my_nick" maxlength="24" placeholder="不填就显示本名"></label>
       <div class="stphone-looks-head"><b class="stphone-contacts-title">这张卡的联系人</b><small class="stphone-contacts-note"></small></div>
@@ -433,7 +436,7 @@ export function refreshContactsList() {
     onContactsShown();
 }
 
-export function mountSettings({ version, onChange, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, onPickNick = async () => '', getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
+export function mountSettings({ version, onChange, onAvatar, onTest, onFetchModels, onImportQuickReplies, onTestImage, onExtractLook, onPickNick = async () => '', getAtelierInfo = () => ({ available: false, version: '', sets: [], character: '', presets: { supported: false, presets: [], active: '', provider: '' } }) }) {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || host.querySelector('.stphone-settings')) return;
     host.insertAdjacentHTML('beforeend', HTML);
@@ -857,7 +860,13 @@ export function mountSettings({ version, onChange, onTest, onFetchModels, onImpo
             });
             const head = document.createElement('div');
             head.className = 'flex-container';
-            head.append(name, del);
+            const face = document.createElement('button');
+            face.type = 'button';
+            face.className = 'menu_button stphone-contact-avatar';
+            face.textContent = '头像';
+            face.title = '从相册选择或恢复默认头像';
+            face.addEventListener('click', () => onAvatar(name.value.trim()));
+            head.append(name, face, del);
             const line = document.createElement('div');
             line.className = 'flex-container';
             line.append(nick, wand, remark);

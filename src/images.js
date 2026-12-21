@@ -27,9 +27,9 @@ function blobToBase64(blob) {
     });
 }
 
-async function saveToTavern(base64, prefix = 'phone') {
+async function saveToTavern(base64, prefix = 'phone', album = '') {
     const ctx = getContext();
-    const folder = ctx.characters?.[ctx.characterId]?.name || 'phone';
+    const folder = album || ctx.characters?.[ctx.characterId]?.name || 'phone';
     const res = await fetch('/api/images/upload', {
         method: 'POST',
         headers: ctx.getRequestHeaders(),
@@ -43,6 +43,11 @@ async function saveToTavern(base64, prefix = 'phone') {
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json.path) throw new Error(json.error || '图片存进酒馆失败');
     return String(json.path).replace(/\\/g, '/').replace(/^(?!\/)/, '/');
+}
+
+// 头像只上传已裁好的小图，单独存放，不送去识图。
+export function saveAvatarPhoto(base64) {
+    return saveToTavern(base64, 'phone_avatar', 'phone_avatars');
 }
 
 const PHOTO_MAX_EDGE = 1280;
