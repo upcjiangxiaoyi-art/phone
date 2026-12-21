@@ -24,7 +24,7 @@ import { applySkin, getContext, getSettings, mountSettings, refreshContactsList 
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.26.1';
+const VERSION = '0.27.0';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -1765,6 +1765,9 @@ function bindEvents() {
         storyEpoch++;
         cancelDelayedReplies();
     });
+    if (ev.PERSONA_CHANGED) eventSource.on(ev.PERSONA_CHANGED, () => {
+        if (getSettings().enabled) repaintContacts(new Set());
+    });
     onContactsChange(() => {
         syncBookPrompt();
         refreshContactsList();
@@ -1845,7 +1848,10 @@ function bindEvents() {
 async function init() {
     getSettings();
     applySkin();
+    // 酒馆的实时人设文件名能区分多个同名人设。旧版拿不到时按唯一人设名查找。
+    const personas = await import('../../../personas.js').catch(() => null);
     setHandlers({
+        persona: () => personas?.user_avatar,
         onSend: (message, blockIndex, input) => onSend(message, blockIndex, input),
         onTyping,
         onRecall,

@@ -12,11 +12,11 @@ export function cleanName(value) {
 
 // 联系人第一格是稳定账号名。人物只用于身份/记忆和外貌，绝不参与会话归并。
 export function accountFields(entry) {
-    if (!entry?.person) return {};
+    if (!entry) return {};
     const person = cleanName(entry.person);
-    if (!person) return {};
-    const fields = { person };
-    for (const key of ['face', 'myHandle', 'tone', 'avatarName']) {
+    // 仅指定头像也能生效，不必把普通联系人改成独立账号。
+    const fields = person ? { person } : {};
+    for (const key of person ? ['face', 'myHandle', 'tone', 'avatarName'] : ['avatarName']) {
         const value = String(entry[key] ?? '').replace(/[\r\n<>{}]/g, ' ').trim().slice(0, key === 'tone' ? 80 : 24);
         if (value) fields[key] = value;
     }

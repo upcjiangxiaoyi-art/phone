@@ -123,7 +123,7 @@ const VIEWS = {
             if (d.comments.length) {
                 social.append(box('sx-cm', ...d.comments.map((c) => {
                     const row = h('div');
-                    row.append(h('b', '', c.name));
+                    row.append(avatar(c.name), h('b', '', c.name));
                     if (c.to) row.append(' 回复 ', h('b', '', c.to));
                     row.append(`：${c.text}`);
                     return row;
@@ -140,7 +140,12 @@ const VIEWS = {
         const body = h('div', 'sx-body');
         for (const it of d.items) {
             if (it.type === 'time') body.append(h('div', 'sx-tm', it.text));
-            else body.append(box(`sx-row sx-${it.type}`, rich('sx-bb', it.text)));
+            else {
+                const bubble = rich('sx-bb', it.text);
+                const incoming = it.type === 'in';
+                const sender = incoming && !d.isNumber && d.from ? avatar(d.from) : null;
+                body.append(box(`sx-row sx-${it.type}`, sender, bubble, incoming ? null : avatar('我')));
+            }
         }
         if (d.delivered) body.append(h('div', 'sx-foot', '已送达'));
         return [bar, body];
@@ -273,12 +278,12 @@ const VIEWS = {
         return out;
     },
 
-    alipay(d) {
+    alipay(d, { avatar }) {
         const bar = (title) => box('sx-bar', title, h('span', '', d.time));
         if (d.mode === 'bill') {
             const out = [bar('支付宝 · 账单'), box('sx-bh', h('b', '', d.month || '本月'), h('span', '', `共 ${d.bills.length} 笔`))];
             for (const b of d.bills) {
-                out.push(box('sx-b', chip('sx-bi', b.name || '?'), box('sx-bn', h('div', '', b.name), h('small', '', b.time)), h('div', `sx-ba${b.positive ? ' sx-pos' : ''}`, b.amount)));
+                out.push(box('sx-b', avatar(b.name, true) || chip('sx-bi', b.name || '?'), box('sx-bn', h('div', '', b.name), h('small', '', b.time)), h('div', `sx-ba${b.positive ? ' sx-pos' : ''}`, b.amount)));
             }
             return out;
         }
@@ -286,7 +291,14 @@ const VIEWS = {
         return [
             bar('支付宝'),
             box('sx-ok', h('i', d.income ? 'sx-in' : '', '✓'), h('div', 'sx-ty', d.type), h('div', 'sx-am', `¥${d.amount}`)),
-            box('sx-rows', ...rows.map(([k, v]) => box('sx-row', h('span', '', k), h('span', '', v)))),
+            box('sx-rows', ...rows.map(([k, v]) => {
+                const value = h('span', '', v);
+                if (k === '收款方' || k === '付款方') {
+                    const face = avatar(v, true);
+                    if (face) value.prepend(face);
+                }
+                return box('sx-row', h('span', '', k), value);
+            })),
             h('div', 'sx-btn', '完成'),
         ];
     },
@@ -295,7 +307,7 @@ const VIEWS = {
 /**
  * @param {string} kind 屏幕种类
  * @param {object} data parseScreen 的结果
- * @param {{photo: (pic: {desc: string, url: string}) => Node, avatar: (name: string) => Node}} parts
+ * @param {{photo: (pic: {desc: string, url: string}) => Node, avatar: (name: string, imageOnly?: boolean) => Node | null}} parts
  * @returns {Node[]}
  */
 export function renderScreen(kind, data, parts) {
