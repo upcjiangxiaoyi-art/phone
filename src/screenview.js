@@ -24,6 +24,7 @@ const ICONS = {
     bubbleFill: SVG('<path d="M12 3c5 0 9 3.4 9 7.6S17 18.2 12 18.2c-.9 0-1.8-.1-2.6-.3L5 20.5l1-3.7C4.2 15.4 3 13.1 3 10.6 3 6.4 7 3 12 3z"/>'),
     starFill: SVG('<path d="M12 2.8l2.8 5.8 6.4.9-4.6 4.5 1.1 6.3L12 17.3l-5.7 3 1.1-6.3-4.6-4.5 6.4-.9z"/>'),
     shareFill: SVG('<path d="M14 4l8 7.5-8 7.5v-4.5c-5 0-8.5 1.6-11 5 1-5 4-9.8 11-10.8z"/>'),
+    person: SVG('<circle cx="12" cy="9.2" r="4.4"/><path d="M3.2 22c.6-5.2 4.3-8 8.8-8s8.2 2.8 8.8 8z"/>'),
 };
 
 function icon(name, label, className = '') {
@@ -134,20 +135,17 @@ const VIEWS = {
         return [h('div', 'sx-bar', '朋友圈'), box('sx-post', avatar(d.id), main)];
     },
 
+    // 照着 iPhone 的「信息」：头像和名字在顶上，对话里不挂头像；号码发来的是灰色小人
     sms(d, { avatar }) {
-        const face = d.isNumber ? chip('sx-num', '#', '#9aa0a6') : avatar(d.from || '?');
-        const bar = box('sx-bar', h('span', 'sx-back', '‹'), face, h('div', 'sx-who', `${d.from || '未知号码'} ›`), h('div', 'sx-kind', '短信/彩信'));
-        const body = h('div', 'sx-body');
+        const face = d.isNumber || !d.from ? icon('person', undefined, 'sx-num') : avatar(d.from);
+        const who = h('div', 'sx-who', d.from || '未知号码');
+        who.append(h('i', '', '›'));
+        const bar = box('sx-bar', h('span', 'sx-back'), face, who);
+        const body = box('sx-body', h('div', 'sx-kind', '短信/彩信'));
         for (const it of d.items) {
             if (it.type === 'time') body.append(h('div', 'sx-tm', it.text));
-            else {
-                const bubble = rich('sx-bb', it.text);
-                const incoming = it.type === 'in';
-                const sender = incoming && !d.isNumber && d.from ? avatar(d.from) : null;
-                body.append(box(`sx-row sx-${it.type}`, sender, bubble, incoming ? null : avatar('我')));
-            }
+            else body.append(box(`sx-row sx-${it.type}`, rich('sx-bb', it.text)));
         }
-        if (d.delivered) body.append(h('div', 'sx-foot', '已送达'));
         return [bar, body];
     },
 
@@ -279,26 +277,45 @@ const VIEWS = {
     },
 
     alipay(d, { avatar }) {
-        const bar = (title) => box('sx-bar', title, h('span', '', d.time));
-        if (d.mode === 'bill') {
-            const out = [bar('支付宝 · 账单'), box('sx-bh', h('b', '', d.month || '本月'), h('span', '', `共 ${d.bills.length} 笔`))];
-            for (const b of d.bills) {
-                out.push(box('sx-b', avatar(b.name, true) || chip('sx-bi', b.name || '?'), box('sx-bn', h('div', '', b.name), h('small', '', b.time)), h('div', `sx-ba${b.positive ? ' sx-pos' : ''}`, b.amount)));
-            }
-            return out;
-        }
-        const rows = [['收款方', d.to], ['付款方', d.from], ['转账备注', d.note], ['付款方式', d.method], ['时间', d.time]].filter(([, v]) => v);
-        return [
-            bar('支付宝'),
-            box('sx-ok', h('i', d.income ? 'sx-in' : '', '✓'), h('div', 'sx-ty', d.type), h('div', 'sx-am', `¥${d.amount}`)),
-            box('sx-rows', ...rows.map(([k, v]) => {
+        const bar = (title, side = '') => box('sx-bar', h('span', 'sx-back'), h('b', '', title), h('span', '', side));
+        const table = (rows) => {
+            const filled = rows.filter(([, v]) => v);
+            if (!filled.length) return null;
+            return box('sx-rows', ...filled.map(([k, v]) => {
                 const value = h('span', '', v);
                 if (k === '收款方' || k === '付款方') {
                     const face = avatar(v, true);
                     if (face) value.prepend(face);
                 }
                 return box('sx-row', h('span', '', k), value);
-            })),
+            }));
+        };
+        if (d.mode === 'bill') {
+            const month = h('b', '', d.month || '本月');
+            month.append(h('i', '', '▾'));
+            const sum = d.spent ? `支出 ¥${d.spent}　收入 ¥${d.earned}` : `共 ${d.bills.length} 笔`;
+            const out = [bar('账单', d.time), box('sx-bh', month, h('span', '', sum))];
+            for (const b of d.bills) {
+                out.push(box('sx-b', avatar(b.name, true) || chip('sx-bi', b.name || '?'), box('sx-bn', h('div', '', b.name), h('small', '', b.time)), h('div', `sx-ba${b.positive ? ' sx-pos' : ''}`, b.amount)));
+            }
+            return out;
+        }
+        // 购物清单：一笔付款里买了哪几样
+        if (d.mode === 'list') {
+            const shop = d.shop || '购物清单';
+            const head = box('sx-od', chip('sx-oi', shop, '#1677ff'), h('div', 'sx-on', shop), d.total ? h('div', 'sx-am', `-${d.total}`) : null, h('div', 'sx-os', d.type));
+            const goods = box('sx-goods', box('sx-gh', h('b', '', '商品清单'), h('span', '', `共 ${d.count} 件`)), ...d.items.map((it) => box('sx-g',
+                chip('sx-gi', it.name || '?'),
+                h('div', 'sx-gn', it.name),
+                box('sx-gp', it.price ? h('div', '', `¥${it.price}`) : null, h('small', '', `×${it.qty}`)),
+            )));
+            if (d.total) goods.append(box('sx-gt', h('span', '', '合计'), h('b', '', `¥${d.total}`)));
+            return [bar('账单详情'), head, goods, table([['付款方式', d.method], ['收款方', d.to], ['付款方', d.from], ['创建时间', d.time], ['备注', d.note]])];
+        }
+        return [
+            bar('支付宝', d.time),
+            box('sx-ok', h('i', d.income ? 'sx-in' : '', '✓'), h('div', 'sx-ty', d.type), h('div', 'sx-am', `¥${d.amount}`)),
+            table([['收款方', d.to], ['付款方', d.from], ['转账备注', d.note], ['付款方式', d.method], ['时间', d.time]]),
             h('div', 'sx-btn', '完成'),
         ];
     },

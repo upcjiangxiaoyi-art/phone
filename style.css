@@ -382,7 +382,7 @@ img.stphone-zoom {
     align-items: flex-end;
     padding: 0.5em 0.6em;
     border-top: 1px solid var(--stphone-border);
-    background: var(--stphone-head-bg);
+    background: var(--stphone-foot-bg, var(--stphone-head-bg));
 }
 
 /* 输入框本体在 shadow root 里（样式见 src/render.js 的 INPUT_CSS），这里只管外面的壳。
@@ -713,7 +713,7 @@ img.stphone-zoom {
 .stphone-tray {
     padding: 0.5em 0.6em;
     border-top: 1px solid var(--stphone-border);
-    background: var(--stphone-head-bg);
+    background: var(--stphone-foot-bg, var(--stphone-head-bg));
 }
 
 .stphone-tray[hidden] {
@@ -894,7 +894,7 @@ img.stphone-zoom {
 
 .stphone-hint {
     padding: 0 0.8em 0.45em;
-    background: var(--stphone-head-bg);
+    background: var(--stphone-foot-bg, var(--stphone-head-bg));
     color: var(--stphone-muted);
     font-size: 0.72em;
     text-align: center;
@@ -1892,75 +1892,113 @@ img.stphone-zoom {
     font-weight: 600;
 }
 
-/* 短信 */
+/* 短信：照着 iPhone 的「信息」。头像和名字在顶上，对话里不挂头像，发出去的是绿气泡 */
+.stphone .stphone-scr--sms {
+    --sx-bg: #ffffff;
+    --sx-soft: #f7f7f8;
+    --sx-line: #dcdce0;
+}
+
+:root[data-stphone-skin="dark"] .stphone .stphone-scr--sms {
+    --sx-bg: #000000;
+    --sx-soft: #161618;
+    --sx-line: #2e2e31;
+    --sx-bubble: #262629;
+}
+
 .stphone-scr--sms .sx-bar {
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 0.8em 0.95em 0.65em;
+    padding: 0.6em 0.95em 0.5em;
     border-bottom: 1px solid var(--sx-line);
     background: var(--sx-soft);
 }
 
 .stphone-scr--sms .sx-back {
     position: absolute;
-    top: 0.55em;
-    left: 0.6em;
-    color: #0a84ff;
-    font-size: 1.5em;
-    line-height: 1;
+    top: 1em;
+    left: 1em;
+    width: 0.74em;
+    height: 0.74em;
+    border-bottom: 0.16em solid #0a84ff;
+    border-left: 0.16em solid #0a84ff;
+    transform: rotate(45deg);
+}
+
+.stphone-scr--sms .sx-bar .stphone-avatar,
+.stphone-scr--sms .sx-num {
+    width: 2.85em;
+    height: 2.85em;
 }
 
 .stphone-scr--sms .sx-num {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     justify-content: center;
-    width: 2.6em;
-    height: 2.6em;
+    overflow: hidden;
     border-radius: 50%;
-    color: #ffffff;
-    font-weight: 700;
+    background: linear-gradient(#a8aebb, #848a97);
+}
+
+.stphone .stphone-scr--sms .sx-num svg {
+    width: 88%;
+    height: 88%;
+    fill: #ffffff;
+    stroke: none;
 }
 
 .stphone-scr--sms .sx-who {
-    margin-top: 0.35em;
+    margin-top: 0.3em;
     color: var(--sx-strong);
-    font-size: 0.83em;
+    font-size: 0.78em;
+    font-weight: 500;
 }
 
-.stphone-scr--sms .sx-kind {
+.stphone .stphone-scr--sms .sx-who i {
+    margin-left: 0.25em;
     color: var(--sx-sub);
-    font-size: 0.7em;
 }
 
 .stphone-scr--sms .sx-body {
-    padding: 0.5em 0.8em 0.95em;
+    display: flex;
+    flex-direction: column;
+    padding: 0.6em 0.95em 0.9em;
+}
+
+.stphone-scr--sms .sx-kind,
+.stphone-scr--sms .sx-tm {
+    color: var(--sx-sub);
+    font-size: 0.68em;
+    text-align: center;
+}
+
+.stphone-scr--sms .sx-kind {
+    font-weight: 600;
 }
 
 .stphone-scr--sms .sx-tm {
-    margin: 0.8em 0 0.4em;
-    color: var(--sx-sub);
-    font-size: 0.73em;
-    text-align: center;
+    margin: 0.2em 0 0.7em;
+    font-weight: 500;
+}
+
+.stphone-scr--sms .sx-row + .sx-tm {
+    margin-top: 1.2em;
 }
 
 .stphone-scr--sms .sx-row {
     display: flex;
-    margin: 3px 0;
+    margin-top: 2px;
 }
 
 .stphone-scr--sms .sx-out {
     justify-content: flex-end;
 }
 
-.stphone-scr--sms .sx-row .stphone-avatar {
-    width: 2em;
-    height: 2em;
-}
-
-.stphone-scr--sms .sx-in, .stphone-scr--sms .sx-out {
-    gap: .45em;
+.stphone-scr--sms .sx-in + .sx-out,
+.stphone-scr--sms .sx-out + .sx-in {
+    margin-top: 0.55em;
 }
 
 .stphone-post-comment .stphone-avatar,
@@ -1976,34 +2014,48 @@ img.stphone-zoom {
 }
 
 .stphone-scr--sms .sx-bb {
-    max-width: 74%;
-    padding: 0.5em 0.8em;
-    border-radius: 18px;
+    position: relative;
+    z-index: 0;
+    max-width: 76%;
+    padding: 0.4em 0.8em;
+    border-radius: 1.2em;
     background: var(--sx-bubble);
     color: var(--sx-strong);
     line-height: 1.45;
 }
 
 .stphone-scr--sms .sx-out .sx-bb {
-    background: #0a84ff;
+    background: #34c759;
     color: #ffffff;
 }
 
-.stphone-scr--sms .sx-in + .sx-out,
-.stphone-scr--sms .sx-out + .sx-in {
-    margin-top: 0.5em;
+/* 一串里最后一条带尾巴，和聊天面板里的短信一个画法 */
+@supports ((-webkit-mask-image: url("")) or (mask-image: url(""))) {
+    .stphone-scr--sms .sx-in:not(:has(+ .sx-in)) .sx-bb::before,
+    .stphone-scr--sms .sx-out:not(:has(+ .sx-out)) .sx-bb::before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        bottom: 0;
+        left: -0.45em;
+        width: 0.95em;
+        height: 0.9em;
+        background: inherit;
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 19 18' preserveAspectRatio='none'%3E%3Cpath d='M0 0h8.5c1 8 3.5 15 10.5 18-7 0-14-2-19-7z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 19 18' preserveAspectRatio='none'%3E%3Cpath d='M0 0h8.5c1 8 3.5 15 10.5 18-7 0-14-2-19-7z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+        transform: scaleX(-1);
+    }
+
+    .stphone-scr--sms .sx-out:not(:has(+ .sx-out)) .sx-bb::before {
+        right: -0.45em;
+        left: auto;
+        transform: none;
+    }
 }
 
 .stphone-scr--sms .sx-tp {
     color: inherit;
     text-decoration: underline;
-}
-
-.stphone-scr--sms .sx-foot {
-    margin: 2px 4px 0;
-    color: var(--sx-sub);
-    font-size: 0.7em;
-    text-align: right;
 }
 
 /* 小红书 */
@@ -2995,22 +3047,35 @@ img.stphone-zoom {
     font-size: 0.73em;
 }
 
-/* 支付宝 */
+/* 支付宝：蓝顶栏。单笔是付款结果，月账单一行一笔，购物清单是带商品明细的账单详情 */
 .stphone-scr--alipay .sx-bar {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     gap: 0.6em;
-    padding: 0.65em 0.95em;
+    align-items: center;
+    padding: 0.7em 0.95em;
     background: #1677ff;
     color: #ffffff;
-    font-size: 0.87em;
+    font-size: 0.92em;
+}
+
+.stphone .stphone-scr--alipay .sx-bar b {
     font-weight: 600;
     letter-spacing: 1px;
 }
 
-.stphone-scr--alipay .sx-bar span {
-    font-weight: 400;
-    letter-spacing: 0;
+.stphone-scr--alipay .sx-back {
+    width: 0.6em;
+    height: 0.6em;
+    margin-left: 0.2em;
+    border-bottom: 0.14em solid #ffffff;
+    border-left: 0.14em solid #ffffff;
+    transform: rotate(45deg);
+}
+
+.stphone-scr--alipay .sx-bar span:last-child {
+    justify-self: end;
+    font-size: 0.85em;
     opacity: 0.85;
 }
 
@@ -3105,6 +3170,12 @@ img.stphone-zoom {
     font-size: 0.8em;
 }
 
+.stphone .stphone-scr--alipay .sx-bh b i {
+    margin-left: 0.3em;
+    color: var(--sx-sub);
+    font-size: 0.8em;
+}
+
 .stphone-scr--alipay .sx-b {
     display: flex;
     align-items: center;
@@ -3158,6 +3229,124 @@ img.stphone-zoom {
     color: #ff6a00;
 }
 
+/* 购物清单 */
+.stphone-scr--alipay .sx-od {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 1.3em 1.05em 1.1em;
+}
+
+.stphone-scr--alipay .sx-oi {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.8em;
+    height: 2.8em;
+    border-radius: 50%;
+    color: #ffffff;
+    font-size: 1.05em;
+    font-weight: 700;
+}
+
+.stphone-scr--alipay .sx-on {
+    margin-top: 0.55em;
+    color: var(--sx-strong);
+    font-size: 0.95em;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+
+.stphone-scr--alipay .sx-od .sx-am {
+    margin-top: 0.05em;
+    font-size: 2.1em;
+    font-variant-numeric: tabular-nums;
+}
+
+.stphone-scr--alipay .sx-os {
+    color: var(--sx-sub);
+    font-size: 0.82em;
+}
+
+.stphone-scr--alipay .sx-goods {
+    margin: 0 0.85em 0.7em;
+    padding: 0.15em 0.85em;
+    border-radius: 10px;
+    background: var(--sx-soft);
+}
+
+.stphone-scr--alipay .sx-gh,
+.stphone-scr--alipay .sx-gt {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.8em;
+    padding: 0.6em 0 0.5em;
+    font-size: 0.85em;
+}
+
+.stphone .stphone-scr--alipay .sx-gh b {
+    color: var(--sx-strong);
+}
+
+.stphone-scr--alipay .sx-gh span,
+.stphone-scr--alipay .sx-gt span {
+    color: var(--sx-sub);
+}
+
+.stphone-scr--alipay .sx-g {
+    display: flex;
+    gap: 0.7em;
+    align-items: center;
+    padding: 0.55em 0;
+    border-top: 1px solid var(--sx-line);
+}
+
+.stphone-scr--alipay .sx-gi {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2.7em;
+    height: 2.7em;
+    border-radius: 7px;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.stphone-scr--alipay .sx-gn {
+    flex: 1;
+    min-width: 0;
+    color: var(--sx-strong);
+    font-size: 0.92em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.stphone-scr--alipay .sx-gp {
+    flex: none;
+    color: var(--sx-strong);
+    font-size: 0.9em;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.stphone .stphone-scr--alipay .sx-gp small {
+    display: block;
+    color: var(--sx-sub);
+    font-size: 0.85em;
+}
+
+.stphone-scr--alipay .sx-gt {
+    border-top: 1px solid var(--sx-line);
+}
+
+.stphone .stphone-scr--alipay .sx-gt b {
+    color: var(--sx-strong);
+    font-size: 1.2em;
+    font-variant-numeric: tabular-nums;
+}
+
 /* 拉黑 / 删除好友 */
 .stphone-note--system {
     max-width: 86%;
@@ -3209,7 +3398,7 @@ img.stphone-zoom {
     justify-content: center;
     padding: 0.6em;
     border-top: 1px solid var(--stphone-border);
-    background: var(--stphone-head-bg);
+    background: var(--stphone-foot-bg, var(--stphone-head-bg));
     color: var(--stphone-muted);
     font-size: 0.85em;
 }
@@ -3377,7 +3566,7 @@ img.stphone-zoom {
     justify-content: center;
     gap: .5em;
     padding: .3em;
-    background: var(--stphone-head-bg);
+    background: var(--stphone-foot-bg, var(--stphone-head-bg));
     border-top: 1px solid var(--stphone-border);
 }
 .stphone-actions button {
@@ -3448,80 +3637,557 @@ img.stphone-zoom {
     .stphone-platform { flex-direction: column; font-size: .81em; gap: .18em; }
 }
 
-:root:not([data-stphone-skin="dark"]) .stphone:is([data-platform="sms"],[data-platform="imessage"]) {
-    --stphone-bg: white;
-    --stphone-head-bg: #f7f7f9;
+/* ───────── 各家聊天界面：微信、QQ、短信 / iMessage、支付宝 ─────────
+   聊天面板共用一棵 DOM，长相靠 data-platform 分。输入栏的底色是 --stphone-foot-bg（没设就跟顶栏一样）。
+   同一个人接连发的后几条带 .stphone-row--cont，尾巴和间距靠它。 */
+
+/* 顶栏：左边返回箭头带应用名，还能回复的右边是「更多」 */
+.stphone[data-platform] .stphone-head {
+    padding: 0.55em 0.75em;
+}
+
+.stphone[data-platform] .stphone-app::before {
+    content: "";
+    display: inline-block;
+    width: 0.56em;
+    height: 0.56em;
+    margin: 0 0.28em 0.08em 0.22em;
+    border-bottom: 0.14em solid currentColor;
+    border-left: 0.14em solid currentColor;
+    transform: rotate(45deg);
+}
+
+.stphone[data-platform] .stphone-badge:empty::after {
+    content: "•••";
+    color: var(--stphone-text);
+    font-size: 0.8em;
+    letter-spacing: 0.12em;
+}
+
+.stphone-row.stphone-typing {
+    margin-left: 2.73em;
+}
+
+.stphone-receipt {
+    align-self: flex-end;
+    margin: -0.3em 0.25em 0 0;
+    color: var(--stphone-muted);
+    font-size: 0.68em;
+    font-weight: 500;
+}
+
+/* 微信：灰底、方头像、小圆角气泡带小三角，输入框右边是「＋」和绿色的发送 */
+/* 浅色的底色、字色就是 .stphone 的默认值，这里只把顶栏并进底色、输入栏单独一个灰 */
+:root:not([data-stphone-skin="dark"]) .stphone[data-platform="wechat"] {
+    --stphone-head-bg: var(--stphone-bg);
+    --stphone-foot-bg: #f7f7f7;
+}
+
+:root[data-stphone-skin="dark"] .stphone[data-platform="wechat"] {
+    --stphone-bg: #111111;
+    --stphone-head-bg: #111111;
+    --stphone-foot-bg: #1e1e1e;
+    --stphone-border: #252525;
+    --stphone-in-bg: #2c2c2c;
+    --stphone-input-bg: #2c2c2c;
+}
+
+.stphone[data-platform="wechat"] .stphone-app {
+    color: var(--stphone-text);
+}
+
+.stphone[data-platform="wechat"] .stphone-title {
+    font-size: 1.04em;
+}
+
+.stphone[data-platform="wechat"] .stphone-body {
+    gap: 0.75em;
+    padding: 0.8em 0.7em;
+}
+
+.stphone[data-platform="wechat"] .stphone-row {
+    gap: 0.62em;
+}
+
+.stphone[data-platform="wechat"] .stphone-row > .stphone-avatar {
+    width: 2.5em;
+    height: 2.5em;
+    border-radius: 4px;
+}
+
+.stphone[data-platform="wechat"] .stphone-name {
+    margin: -0.1em 0 0.2em;
+    font-size: 0.72em;
+}
+
+.stphone[data-platform="wechat"] .stphone-bubble {
+    border-radius: 5px;
+}
+
+.stphone[data-platform="wechat"] .stphone-bubble:not(.stphone-card, .stphone-photo) {
+    position: relative;
+    z-index: 0;
+    box-sizing: border-box;
+    min-height: 2.5em;
+    padding: 0.52em 0.75em;
+}
+
+.stphone[data-platform="wechat"] .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo)::before,
+.stphone[data-platform="wechat"] .stphone-voice-wrap > .stphone-voice::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    top: 0.93em;
+    left: -0.24em;
+    width: 0.62em;
+    height: 0.62em;
+    border-radius: 1px;
+    background: inherit;
+    transform: rotate(45deg);
+}
+
+.stphone[data-platform="wechat"] .stphone-row--me .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo)::before,
+.stphone[data-platform="wechat"] .stphone-row--me .stphone-voice-wrap > .stphone-voice::before {
+    right: -0.24em;
+    left: auto;
+}
+
+.stphone[data-platform="wechat"] .stphone-typing {
+    margin-left: 3.12em;
+}
+
+.stphone[data-platform="wechat"] .stphone-typing .stphone-bubble {
+    min-height: 0;
+}
+
+.stphone[data-platform="wechat"] .stphone-time,
+.stphone[data-platform="wechat"] .stphone-note {
+    font-size: 0.74em;
+}
+
+.stphone[data-platform="wechat"] .stphone-input-host::part(input) {
+    border-color: transparent;
+    border-radius: 5px;
+}
+
+.stphone:is([data-platform="wechat"], [data-platform="qq"]) .stphone-input-host::part(input):focus {
+    border-color: var(--stphone-accent);
+}
+
+.stphone[data-platform="wechat"] .stphone-plus {
+    order: 1;
+}
+
+.stphone[data-platform="wechat"] .stphone-send {
+    order: 2;
+    border-radius: 5px;
+}
+
+/* 「＋」画成各家的样子：微信是一个圈，短信 / iMessage 是灰色实心圆。按钮本身大小不变，手指好点 */
+.stphone:is([data-platform="wechat"], [data-platform="sms"], [data-platform="imessage"]) .stphone-plus {
+    position: relative;
+    border-color: transparent;
+    background: none;
+    color: transparent;
+}
+
+.stphone:is([data-platform="wechat"], [data-platform="sms"], [data-platform="imessage"]) .stphone-plus::before {
+    --plus: var(--stphone-text);
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    box-sizing: border-box;
+    width: 1.75em;
+    height: 1.75em;
+    border: 0.1em solid var(--plus);
+    border-radius: 50%;
+    background:
+        linear-gradient(var(--plus) 0 0) center / 48% 0.1em no-repeat,
+        linear-gradient(var(--plus) 0 0) center / 0.1em 48% no-repeat;
+    transform: translate(-50%, -50%);
+}
+
+/* 短信 / iMessage：白底，顶栏中间是头像和名字，单聊不挂头像，药丸气泡只在一串的最后一条带尾巴 */
+:root:not([data-stphone-skin="dark"]) .stphone:is([data-platform="sms"], [data-platform="imessage"]) {
+    --stphone-bg: #ffffff;
+    --stphone-head-bg: #f7f7f8;
+    --stphone-foot-bg: #ffffff;
     --stphone-in-bg: #e9e9eb;
-    --stphone-border: #dedee2;
+    --stphone-in-text: #000000;
+    --stphone-border: #dcdce0;
+    --stphone-muted: #8a8a8e;
 }
+
+:root[data-stphone-skin="dark"] .stphone:is([data-platform="sms"], [data-platform="imessage"]) {
+    --stphone-bg: #000000;
+    --stphone-head-bg: #161618;
+    --stphone-foot-bg: #000000;
+    --stphone-in-bg: #262629;
+    --stphone-border: #2e2e31;
+    --stphone-input-bg: #000000;
+}
+
+:root .stphone:is([data-platform="sms"], [data-platform="imessage"])[data-app] {
+    --stphone-ios-tint: #0a84ff;
+    --stphone-out-bg: #0a84ff;
+    --stphone-out-text: #ffffff;
+    --stphone-accent: #0a84ff;
+}
+
 :root .stphone[data-platform="sms"][data-app] {
-    --stphone-accent: #21984b;
-    --stphone-out-bg: #229e4e;
+    --stphone-out-bg: #34c759;
+    --stphone-accent: #34c759;
 }
-.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-head {
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-head {
     display: grid;
     grid-template-columns: 1fr minmax(38%, auto) 1fr;
     gap: 3px;
+    padding: 0.55em 0.75em 0.45em;
     text-align: center;
 }
+
 .stphone-monogram {
     display: grid;
+    grid-area: 1 / 2;
     place-items: center;
-    width: 2.2em;
-    height: 2.2em;
+    justify-self: center;
+    width: 2.7em;
+    height: 2.7em;
     border-radius: 50%;
-    background: #838da0;
-    color: white;
+    background: linear-gradient(#a8aebb, #848a97);
+    color: #ffffff;
+    font-size: 1.05em;
     font-weight: 600;
 }
-.stphone-monogram { grid-area: 1 / 2; justify-self: center; }
-.stphone-monogram .stphone-avatar { width: 100%; height: 100%; border-radius: 50%; }
-.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-title {
+
+.stphone-monogram .stphone-avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-title {
     grid-area: 2 / 1 / 3 / 4;
     max-width: 100%;
-    font-size: .85em;
+    font-size: 0.78em;
+    font-weight: 500;
 }
-.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-app {
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-title::after {
+    content: "›";
+    margin-left: 0.25em;
+    color: var(--stphone-muted);
+}
+
+/* 返回只留一个蓝箭头，是短信还是 iMessage 看对话开头那行小字 */
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-app {
+    align-self: start;
+    padding-top: 0.5em;
+    color: transparent;
     text-align: left;
-    color: var(--stphone-accent);
+    user-select: none;
 }
-.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-bubble:not(.stphone-card,.stphone-photo),
-.stphone:is([data-platform="sms"],[data-platform="imessage"],[data-platform="qq"]) .stphone-input-host::part(input),
-.stphone[data-platform="qq"] .stphone-send { border-radius: 1.25em; }
-.stphone:is([data-platform="sms"],[data-platform="imessage"]) .stphone-send:not(.stphone-send--stop) {
-    min-width: 2.2em;
-    aspect-ratio: 1;
-    border-radius: 50%;
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-app::before {
+    width: 0.78em;
+    height: 0.78em;
+    border-color: var(--stphone-ios-tint);
+    border-width: 0.17em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-badge {
+    align-self: start;
+    padding-top: 0.45em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-badge:empty::after {
+    content: "";
+    display: inline-block;
+    width: 1.75em;
+    height: 1.2em;
+    background: var(--stphone-ios-tint);
+    font-size: 1.25em;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 19'%3E%3Cpath d='M4.5 2h11A3.5 3.5 0 0 1 19 5.5v8a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 1 13.5v-8A3.5 3.5 0 0 1 4.5 2zm16.3 5.3 4.3-3.2c.8-.6 1.9 0 1.9 1v8.8c0 1-1.1 1.6-1.9 1l-4.3-3.2z'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 19'%3E%3Cpath d='M4.5 2h11A3.5 3.5 0 0 1 19 5.5v8a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 1 13.5v-8A3.5 3.5 0 0 1 4.5 2zm16.3 5.3 4.3-3.2c.8-.6 1.9 0 1.9 1v8.8c0 1-1.1 1.6-1.9 1l-4.3-3.2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-body {
+    gap: 0.5em;
+    padding: 0.6em 0.95em 0.75em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-body::before {
+    content: "iMessage信息";
+    align-self: center;
+    margin-bottom: -0.35em;
+    color: var(--stphone-muted);
+    font-size: 0.68em;
+    font-weight: 600;
+}
+
+.stphone[data-platform="sms"] .stphone-body::before {
+    content: "短信/彩信";
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-time {
+    font-size: 0.68em;
+    font-weight: 500;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--cont {
+    margin-top: -0.38em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me > .stphone-avatar,
+.stphone:is([data-platform="sms"], [data-platform="imessage"]):not(.stphone--group) .stphone-row > .stphone-avatar {
+    display: none;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-typing {
+    margin-left: 0;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-bubble:not(.stphone-card, .stphone-photo) {
+    position: relative;
+    z-index: 0;
+    padding: 0.4em 0.8em;
+    border-radius: 1.2em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-bubble:is(.stphone-card, .stphone-photo--empty) {
+    border-radius: 1.1em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-photo:not(.stphone-photo--empty) {
     padding: 0;
-    font-weight: bold;
+    background: none;
 }
-.stphone-receipt { align-self: flex-end; color: var(--stphone-muted); font-size: .75em; }
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-photo:not(.stphone-sticker) img {
+    border-radius: 1.1em;
+}
+
+@supports ((-webkit-mask-image: url("")) or (mask-image: url(""))) {
+    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row:not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
+    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row:not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        bottom: 0;
+        left: -0.45em;
+        width: 0.95em;
+        height: 0.9em;
+        background: inherit;
+        -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 19 18' preserveAspectRatio='none'%3E%3Cpath d='M0 0h8.5c1 8 3.5 15 10.5 18-7 0-14-2-19-7z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 19 18' preserveAspectRatio='none'%3E%3Cpath d='M0 0h8.5c1 8 3.5 15 10.5 18-7 0-14-2-19-7z'/%3E%3C/svg%3E") 0 0 / 100% 100% no-repeat;
+        transform: scaleX(-1);
+    }
+
+    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me:not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
+    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me:not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
+        right: -0.45em;
+        left: auto;
+        transform: none;
+    }
+}
+
+/* 群聊：别人的头像小一点、贴着一串的最后一条，名字只在第一条上面 */
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them > .stphone-avatar {
+    align-self: flex-end;
+    width: 2em;
+    height: 2em;
+    font-size: 0.85em;
+}
+
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them:has(+ .stphone-row--cont) > .stphone-avatar {
+    visibility: hidden;
+}
+
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-typing {
+    margin-left: 2.18em;
+}
+
+/* 语音条下面还有一行「转文字」，头像对着语音条 */
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them:has(.stphone-voice-toggle) > .stphone-avatar {
+    margin-bottom: 1.4em;
+}
+
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-name {
+    margin: 0 0 0.15em 0.9em;
+    font-size: 0.68em;
+}
+
+.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--cont .stphone-name {
+    display: none;
+}
+
+/* 输入栏：灰色的「＋」、药丸输入框，发送键在框里面 */
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-foot {
+    gap: 0.4em;
+    padding: 0.4em 0.6em 0.5em;
+    border-top-color: transparent;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-plus::before {
+    --plus: var(--stphone-muted);
+    width: 1.9em;
+    height: 1.9em;
+    border: 0;
+    background:
+        linear-gradient(var(--plus) 0 0) center / 46% 0.12em no-repeat,
+        linear-gradient(var(--plus) 0 0) center / 0.12em 46% no-repeat,
+        var(--stphone-in-bg);
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-input-host::part(input) {
+    padding-right: 2.5em;
+    padding-left: 0.85em;
+    border-radius: 1.2em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-input-host::part(input):focus {
+    border-color: var(--stphone-border);
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-send {
+    position: relative;
+    z-index: 1;
+    width: 1.75em;
+    min-width: 0;
+    height: 1.75em;
+    min-height: 0;
+    margin: 0 0.24em 0.24em -2.39em;
+    padding: 0;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--stphone-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 18.5V6M6.5 11.2 12 5.7l5.5 5.5'/%3E%3C/svg%3E") center / 64% no-repeat;
+    color: transparent;
+    white-space: nowrap;
+}
+
+/* 手指点的范围比看到的圆大一圈 */
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-send::after {
+    content: "";
+    position: absolute;
+    inset: -0.55em;
+}
+
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-send--stop {
+    background: var(--stphone-muted) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='7.5' y='7.5' width='9' height='9' rx='1.5' fill='white'/%3E%3C/svg%3E") center / 100% no-repeat;
+}
+
+@media (pointer: coarse) {
+    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-send {
+        margin-bottom: calc((44px - 1.75em) / 2);
+    }
+}
+
+/* QQ：浅灰蓝底、圆头像、蓝色的自己 */
 :root:not([data-stphone-skin="dark"]) .stphone[data-platform="qq"] {
-    --stphone-bg: #f0f6fc;
-    --stphone-head-bg: #e3f3ff;
-    --stphone-out-bg: #c4eaff;
-    --stphone-out-text: #103955;
+    --stphone-bg: #f1f2f6;
+    --stphone-head-bg: #f7f8fb;
+    --stphone-foot-bg: #f7f8fb;
+    --stphone-border: #e2e4ea;
 }
-:root .stphone[data-platform="qq"] { --stphone-accent: #087fba; }
-.stphone[data-platform="qq"] .stphone-bubble:not(.stphone-card,.stphone-photo) { border-radius: 1em; }
-:root .stphone[data-platform="alipay"] {
+
+:root .stphone[data-platform="qq"][data-app] {
+    --stphone-out-bg: #0099ff;
+    --stphone-out-text: #ffffff;
+    --stphone-accent: #0099ff;
+}
+
+:root[data-stphone-skin="dark"] .stphone[data-platform="qq"] {
+    --stphone-out-bg: #0a78d1;
+    --stphone-accent: #0a78d1;
+}
+
+.stphone[data-platform="qq"] .stphone-row {
+    gap: 0.55em;
+}
+
+.stphone[data-platform="qq"] .stphone-row > .stphone-avatar {
+    width: 2.45em;
+    height: 2.45em;
+}
+
+.stphone[data-platform="qq"] .stphone-bubble:not(.stphone-card, .stphone-photo) {
+    box-sizing: border-box;
+    min-height: 2.45em;
+    padding: 0.5em 0.8em;
+    border-radius: 0.8em;
+}
+
+.stphone[data-platform="qq"] .stphone-typing {
+    margin-left: 3em;
+}
+
+.stphone[data-platform="qq"] .stphone-typing .stphone-bubble {
+    min-height: 0;
+}
+
+.stphone[data-platform="qq"] .stphone-bubble:is(.stphone-card, .stphone-photo) {
+    border-radius: 0.8em;
+}
+
+.stphone[data-platform="qq"] .stphone-input-host::part(input) {
+    border-color: transparent;
+    border-radius: 0.6em;
+}
+
+.stphone[data-platform="qq"] .stphone-send {
+    border-radius: 1.1em;
+}
+
+/* 支付宝：白顶栏、蓝色的自己，转账放大金额 */
+:root .stphone[data-platform="alipay"][data-app] {
     --stphone-transfer-bg: #1466dc;
-    --stphone-accent: #1466dc;
+    --stphone-accent: #1677ff;
+    --stphone-out-bg: #1677ff;
+    --stphone-out-text: #ffffff;
 }
+
 :root:not([data-stphone-skin="dark"]) .stphone[data-platform="alipay"] {
-    --stphone-bg: #f3f5f8;
-    --stphone-head-bg: #fff;
-    --stphone-out-bg: #d3e6ff;
+    --stphone-bg: #f5f5f5;
+    --stphone-head-bg: #ffffff;
+    --stphone-foot-bg: #fafafa;
+    --stphone-border: #e6e6e6;
 }
-.stphone[data-platform="alipay"] .stphone-app { color: var(--stphone-accent); font-weight: 600; }
+
+.stphone[data-platform="alipay"] .stphone-app {
+    color: var(--stphone-accent);
+    font-weight: 600;
+}
+
+.stphone[data-platform="alipay"] .stphone-bubble:not(.stphone-card, .stphone-photo) {
+    box-sizing: border-box;
+    min-height: 2.25em;
+    border-radius: 0.6em;
+}
+
+.stphone[data-platform="alipay"] .stphone-typing .stphone-bubble {
+    min-height: 0;
+}
+
 .stphone[data-platform="alipay"] .stphone-card--transfer .stphone-card-btn:not(.stphone-card-btn--return) {
     color: var(--stphone-transfer-bg);
 }
+
 .stphone[data-platform="alipay"] .stphone-card--transfer .stphone-card-title {
     font-size: 1.45em;
     font-variant-numeric: tabular-nums;
 }
+
 .stphone[data-platform="alipay"] .stphone-tray-chip[data-tray-kind="transfer"] {
-    color: white;
     background: var(--stphone-accent);
+    color: #ffffff;
+}
+
+.stphone[data-platform="alipay"] .stphone-input-host::part(input) {
+    border-radius: 1.2em;
+}
+
+.stphone[data-platform="alipay"] .stphone-send {
+    border-radius: 1.1em;
 }

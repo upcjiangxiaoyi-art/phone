@@ -674,11 +674,14 @@
         "账单",
         "花呗",
         "余额宝",
-        "扫码"
+        "扫码",
+        "购物清单",
+        "小票",
+        "消费记录"
       ],
       "keysecondary": [],
       "comment": "互动手机·屏幕·支付宝（提到才触发）",
-      "content": "<phone_rules>\n【手机屏幕 · 支付宝】\n能回复的转账附言用 <phone app=\"支付宝\"> 里的 [转账：金额｜备注]。只看凭证或账单才用下面的格式。\n单笔转账或付款：\n<alipay>\n[Type|转账成功]\n[Amount|520.00]\n[To|收款方]\n[Note|转账备注]\n[Method|付款方式]\n[Time|10-25 02:16]\n</alipay>\n[Type] 写\"收款到账\"之类，图标会变成橙色；收款时用 [From|付款方] 代替 [To]。\n\n月账单：\n<alipay>\n[Month|10月]\n[Bill|名称|金额|时间]\n</alipay>\n支出写 -88.00，收入写 +2000.00。账单是一个人生活的切片，三到六笔，挑能透露点什么的写。\n</phone_rules>",
+      "content": "<phone_rules>\n【手机屏幕 · 支付宝】\n能回复的转账附言用 <phone app=\"支付宝\"> 里的 [转账：金额｜备注]。只看凭证、账单或购物清单才用下面的格式。\n单笔转账或付款：\n<alipay>\n[Type|转账成功]\n[Amount|520.00]\n[To|收款方]\n[Note|转账备注]\n[Method|付款方式]\n[Time|10-25 02:16]\n</alipay>\n[Type] 写\"收款到账\"之类，图标会变成橙色；收款时用 [From|付款方] 代替 [To]。\n\n月账单：\n<alipay>\n[Month|10月]\n[Bill|名称|金额|时间]\n</alipay>\n支出写 -88.00，收入写 +2000.00。账单是一个人生活的切片，三到六笔，挑能透露点什么的写。\n\n购物清单（一笔付款里买了哪几样）：\n<alipay>\n[Shop|店名]\n[Item|商品|数量|单价]\n[Total|实付金额]\n[Method|付款方式]\n[Time|10-25 02:16]\n</alipay>\n一样东西一行，两到六样。买了什么比花了多少更能说明一个人。\n</phone_rules>",
       "constant": false,
       "vectorized": false,
       "selective": true,

@@ -4,6 +4,29 @@
 
 除了聊天和朋友圈，微博、热搜榜、短信、小红书、论坛、锁屏通知、抖音、邮件、外卖、豆瓣小组、支付宝这些屏幕也能直接画出来，配图是真的生成出来的图，见下面「屏幕」一节。原来挂「小手机·十二件套」世界书和正则的，换成这个插件就不用再挂那一套了。
 
+## 0.29.0 聊天界面更像各家 app，支付宝加购物清单
+
+刷新酒馆即可。想让主 AI 会贴购物清单的，到设置里再点一次「一键导入并启用世界书」、选覆盖。
+
+- **短信 / iMessage** 照着 iPhone 的「信息」重画。单聊不再每条消息旁边挂头像，头像和名字在顶栏正中，要换头像点顶栏那个。药丸气泡，同一个人连着发的几条挨在一起，只有最后一条带尾巴。对话开头有一行「iMessage信息」或「短信/彩信」，短信发出去的是绿气泡，iMessage 是蓝的，最后一条是自己发的时候下面写「已送达」。输入框是药丸形，发送键在框里面。群聊里别人的头像贴在一串消息的最后一条旁边，名字只在第一条上面。
+- **微信**：方头像，气泡带小三角，顶栏是「‹ 微信」和「···」，顶栏和聊天区一个底色，「＋」挪到输入框右边。
+- **QQ、支付宝**：自己发的气泡换成各家的蓝色，圆角和输入栏跟着调了。
+- `<sms>` 短信屏幕同样改成「信息」的样子：对话里不挂头像，号码发来的用灰色小人头像，发出去的是绿气泡。
+- **支付宝购物清单**：`<alipay>` 里写 `[Shop|店名]` 和几行 `[Item|商品|数量|单价]`，画成带商品明细的账单详情。没写 `[Total|实付]` 就按单价 × 数量加出来。月账单顶上多了这几笔的支出、收入合计。
+
+```
+<alipay>
+[Shop|云京琴行]
+[Item|小提琴松香|1|68.00]
+[Item|黑色皮筋 10 根装|2|9.90]
+[Total|87.80]
+[Method|花呗]
+[Time|12-24 17:02]
+</alipay>
+```
+
+- 楼层里存的东西没变，旧聊天记录照常显示。输入栏的底色多了一个变量 `--stphone-foot-bg`。各家自带的配色比 `.stphone` 上写的优先，自定义 CSS 里要改它们见「皮肤」一节。
+
 ## 0.28.0 自定义头像
 
 - 直接点聊天、动态或评论里对方的头像，彩色首字也能点。选图片，拖滑杆调整方形取景，再点「保存」。也可以在「互动手机 → 通讯录」点联系人旁边的「头像」。没有角色卡的 NPC 也能设置。
@@ -519,7 +542,7 @@ https://github.com/upcjiangxiaoyi-art/phone
 | --- | --- | --- |
 | `<weibo>` | 微博 | `ID`（后面加 `\|V` 是认证号）`Time` `Text` `Pic` `Data`（转发｜评论｜点赞）`Cmt`（昵称\|内容） |
 | `<hot>` | 热搜榜 | `[1\|#话题#\|爆]`，标记 爆 / 沸 / 热 / 新，可以不标 |
-| `<sms>` | 短信 | `From` `Time` `In`（收到的）`Out`（发出的） |
+| `<sms>` | 短信 | `From`（备注或号码）`Time` `In`（收到的）`Out`（发出的） |
 | `<xhs>` | 小红书 | `Title` `ID` `Time` `Pic` `Text` `Data`（点赞｜收藏｜评论）`Cmt` |
 | `<forum>` | 论坛 | `Board` `Title` `OP`（楼主\|时间）`Text` `Pic` `Data`（浏览｜回复）`Floor`（昵称\|内容，可以写 `回复 3楼：`） |
 | `<lock>` | 锁屏通知 | `Time` `Date` `Note`（应用\|标题\|内容\|多久前）`More` |
@@ -527,7 +550,7 @@ https://github.com/upcjiangxiaoyi-art/phone
 | `<mail>` | 邮件 | `Subject` `From` `To` `Time` `Text` `File` |
 | `<takeout>` | 外卖 | `Shop` `Status` `Rider` `Item`（菜名\|数量\|价格）`Note` `Total` `Addr` |
 | `<douban>` | 豆瓣小组 | `Group` `Title` `OP` `Text` `Reply`（昵称\|内容\|被引用的话） |
-| `<alipay>` | 支付宝 | 单笔：`Type` `Amount` `To` / `From` `Note` `Method` `Time`；月账单：`Month` `Bill`（名称\|金额\|时间） |
+| `<alipay>` | 支付宝 | 单笔：`Type` `Amount` `To` / `From` `Note` `Method` `Time`；月账单：`Month` `Bill`（名称\|金额\|时间）；购物清单：`Shop` `Item`（商品\|数量\|单价）`Total` `Method` `Time` `Note` |
 | `<moments>` | 朋友圈（旧格式） | `ID` `Time` `Text` `Pic` `Like` `Cmt` |
 
 - **配图是真的图**：`[Pic|画面描述]` 走「对方发图片」那一套生图。开着「自动生成」时，主 AI 新写出来的屏幕里的配图直接出（一楼默认最多自动出三张，多的留成卡片，点一下再出；生图便宜的话在设置里把「一楼最多自动出几张」调大，想要九宫格再把世界书「屏幕·微博」里的"最多三张"改掉）；生成好的地址接在后面存进正文：`[Pic|描述](/user/images/…)`，刷新、换设备都还在。点图片放大。没开生图时配图是一块带描述的色块，和原来一样。发帖人在「人物长相」里配过的话，自拍会带上长相。
@@ -565,7 +588,24 @@ https://github.com/upcjiangxiaoyi-art/phone
 }
 ```
 
-变量清单见 `style.css` 开头。微信 / 短信 / QQ 按 `app` 名自带气泡配色。朋友圈里名字的颜色是 `--stphone-feed-name`。屏幕（微博、小红书……）各家 app 的主色是写死的，底色、字色、分割线是 `.stphone-scr` 上的 `--sx-*` 变量，切深色皮肤会跟着变。
+变量清单见 `style.css` 开头。输入栏那一条的底色是 `--stphone-foot-bg`，没设就跟顶栏 `--stphone-head-bg` 一样。朋友圈里名字的颜色是 `--stphone-feed-name`。
+
+微信、QQ、短信、iMessage、支付宝各有一套自带的配色和气泡形状（`style.css` 最后「各家聊天界面」那一段），优先级比上面 `.stphone` 里写的高。要改某一家的颜色，选择器带上平台，值后面加 `!important`：
+
+```css
+.stphone[data-platform="wechat"] {
+    --stphone-bg: #f3efe6 !important;
+    --stphone-out-bg: #ffd27a !important;
+}
+/* 短信 / iMessage 单聊想要回每条消息旁边的头像 */
+.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them > .stphone-avatar {
+    display: flex !important;
+}
+```
+
+`data-platform` 的取值是 `wechat` `qq` `sms` `imessage` `alipay`，其他应用是 `custom`。
+
+屏幕（微博、小红书……）各家 app 的主色是写死的，底色、字色、分割线是 `.stphone-scr` 上的 `--sx-*` 变量，切深色皮肤会跟着变。
 
 输入框本体在 shadow root 里（为了不被别的扩展当成「这一楼正在编辑」），颜色照样跟变量走；要单独改它的样式用 `.stphone-input-host::part(input) { ... }`。
 

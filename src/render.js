@@ -350,11 +350,23 @@ function relationText(rel, contact) {
     return `你已添加了${who}，现在可以开始聊天了。`;
 }
 
-function buildRows(lines, block, userName, { showNames, lastShown, images, faceFor, facePool, actionable = false, names = [], voices = null, relation = null, offset = 0, show = (name) => name }) {
+/** 这条消息画出来是不是居中的一行小字（撤回、QQ 戳一戳），不是气泡。 */
+function isAsideLine(line, block, showNames) {
+    return !!line.recalled || (block.app === 'QQ' && !showNames && line.text === '[戳一戳]');
+}
+
+/**
+ * @param {object} o
+ * @param {object | null} [o.before] 紧挨在这批前面的那一条（接着往后画时用），用来判断第一条是不是同一个人接着发的
+ */
+function buildRows(lines, block, userName, { showNames, lastShown, images, faceFor, facePool, actionable = false, names = [], voices = null, relation = null, offset = 0, show = (name) => name, before = null }) {
     const voiceOpen = !!getSettings().voiceShowText;
     const frag = document.createDocumentFragment();
     let shown = lastShown;
     let lastRow = null;
+    // 同一个人接连发的几条，后面的带 stphone-row--cont：皮肤靠它收紧间距、只在最后一条画尾巴（iMessage 那样）。
+    // 中间隔了时间或系统提示就算重新开始。
+    let run = before?.type === 'msg' && !isAsideLine(before, block, showNames) ? before : null;
     const relations = lines.map((line) => (line.type === 'note' ? parseRelation(line.text) : null));
     // 「发送朋友验证」「通过」只挂在最后一条对应的提示上
     const lastNotFriend = relations.findLastIndex((r) => r?.kind === 'notFriend');
@@ -365,6 +377,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, faceF
             const rel = relations[index];
             if (!rel) {
                 frag.append(el('div', 'stphone-note', systemText(line.text) ?? line.text));
+                run = null;
                 continue;
             }
             // 被拒收的那条消息旁边挂一个红色感叹号
@@ -390,16 +403,21 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, faceF
                 note.append(' ', btn);
             }
             frag.append(note);
+            run = null;
             continue;
         }
         const t = minutesOf(line.time);
         if (t !== null && (shown === null || Math.abs(t - shown) >= TIME_GAP_MIN)) {
             frag.append(el('div', 'stphone-time', line.time));
             shown = t;
+            run = null;
         }
         const mine = isMine(line, block, userName);
         const row = el('div', `stphone-row ${mine ? 'stphone-row--me' : 'stphone-row--them'}`);
-        const poke = block.app === 'QQ' && !showNames && line.text === '[戳一戳]';
+        const aside = isAsideLine(line, block, showNames);
+        const poke = aside && !line.recalled;
+        if (run && !aside && (run.sender === line.sender || (mine && isMine(run, block, userName)))) row.classList.add('stphone-row--cont');
+        run = aside ? null : line;
         if (actionable) row.dataset.line = String(offset + index);
         if (line.open) row.classList.add('stphone-row--open');
         const wrap = el('div', 'stphone-msg');
@@ -475,7 +493,7 @@ export function refreshPreview(message, index) {
 }
 
 // 模型有时会回退、改写已输出的行。保留相同的前缀，时间标签与气泡一起增删。
-function chatPreview(body, block, user, baseNames, names, showNames, show, faceFor, lastShown) {
+function chatPreview(body, block, user, baseNames, names, showNames, show, faceFor, lastShown, lastLine = null) {
     const rows = [];
     const typing = typingRow();
     return (lines, initial = false) => {
@@ -504,7 +522,7 @@ function chatPreview(body, block, user, baseNames, names, showNames, show, faceF
         for (const old of rows.splice(i)) for (const node of old.nodes) node.remove();
         for (; i < lines.length; i++) {
             const line = lines[i];
-            const built = buildRows([line], block, user, { showNames, names, show, faceFor, lastShown: rows.at(-1)?.lastShown ?? lastShown });
+            const built = buildRows([line], block, user, { showNames, names, show, faceFor, lastShown: rows.at(-1)?.lastShown ?? lastShown, before: rows.at(-1)?.line ?? lastLine });
             rows.push({ line, nodes: [...built.frag.childNodes], lastShown: built.lastShown });
             body.insertBefore(built.frag, typing.parentNode ? typing : null);
         }
@@ -561,7 +579,10 @@ function paintHistory(root, body, lines, block, user, options) {
             const { row, line, slot, i } = patch;
             const pool = imagePool(row, '.stphone-photo img');
             const built = buildRows([line], block, user, { ...options, offset: i, facePool: imagePool(row, '.stphone-avatar img'), images: { ...images, pool, slot } });
-            row.replaceWith(built.frag.lastChild);
+            const fresh = built.frag.lastChild;
+            // 只换了这一条的内容，它是不是接着上一条发的没变
+            fresh.classList.toggle('stphone-row--cont', row.classList.contains('stphone-row--cont'));
+            row.replaceWith(fresh);
         }
         images.slot = slot;
     } else {
@@ -569,7 +590,7 @@ function paintHistory(root, body, lines, block, user, options) {
         options.facePool = imagePool(body, '.stphone-avatar img');
     }
     const offset = append ? prev.lines.length : 0;
-    const main = buildRows(lines.slice(offset), block, user, { ...options, offset, lastShown: append ? prev.lastShown : null });
+    const main = buildRows(lines.slice(offset), block, user, { ...options, offset, lastShown: append ? prev.lastShown : null, before: offset ? lines[offset - 1] : null });
     if (append) end.before(main.frag);
     else body.replaceChildren(main.frag, end);
     if (actionable) {
@@ -614,7 +635,7 @@ function paintPanel(root, mesId, message, block) {
     const children = [];
     if (block.app === 'iMessage' && lines.length && isMine(lines.at(-1), block, ctx.name1)
         && !lines.at(-1).recalled && (!relation || relation.view === 'normal')) {
-        children.push(el('div', 'stphone-receipt', '已发送'));
+        children.push(el('div', 'stphone-receipt', '已送达'));
     }
     if (!lines.length && !st.pending) children.push(el('div', 'stphone-note', '还没有消息'));
     // 发出去了，对方还没开始回：这会儿接着发就是连发
@@ -645,7 +666,7 @@ function paintPanel(root, mesId, message, block) {
     }
     if (children.length) body.append(...children);
     if (st.pending) {
-        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, faceFor, lastShown);
+        const update = chatPreview(body, block, ctx.name1, baseNames, names, showNames, show, faceFor, lastShown, lines.at(-1) ?? null);
         previews.set(root, { text: message.mes, user: ctx.name1, controller: st.pending, update });
         update(st.preview, true);
     } else previews.delete(root);
@@ -741,7 +762,8 @@ textarea {
     appearance: none;
 }
 @media (pointer: coarse) {
-    textarea { font-size: max(16px, 1em); min-height: 44px; }
+    /* 44px 高的输入框里，一行字上下居中 */
+    textarea { font-size: max(16px, 1em); min-height: 44px; padding-block: calc(21px - 0.7em); }
 }
 textarea:focus {
     border-color: var(--stphone-accent);
@@ -1489,6 +1511,9 @@ function buildScreenPanel(mesId, message, block) {
     return root;
 }
 
+// 输入框里的灰字照各家 app 的来
+const PLACEHOLDERS = { imessage: 'iMessage信息', sms: '短信/彩信', qq: '发消息' };
+
 // 一块面板共用手势监听。手指移动或离开就取消，不拦截滚动和普通点按。
 function bindMessageActions(root, message, index, input) {
     const body = root.querySelector('.stphone-body');
@@ -1590,7 +1615,7 @@ function buildPanel(mesId, message, block) {
         input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
         keepInputVisible(input);
         input.rows = 1;
-        input.placeholder = ios ? block.app : '发消息…';
+        input.placeholder = PLACEHOLDERS[root.dataset.platform] ?? '发消息…';
         input.value = st.draft;
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
         const send = el('button', 'stphone-send', '发送');

@@ -32,7 +32,7 @@ const KEYS = {
     mail: ['Subject', 'From', 'To', 'Time', 'Text', 'File'],
     takeout: ['Shop', 'Status', 'Rider', 'Item', 'Note', 'Total', 'Addr'],
     douban: ['Group', 'Title', 'OP', 'Text', 'Reply'],
-    alipay: ['Type', 'Amount', 'To', 'From', 'Note', 'Method', 'Time', 'Month', 'Bill'],
+    alipay: ['Type', 'Amount', 'To', 'From', 'Note', 'Method', 'Time', 'Month', 'Bill', 'Shop', 'Item', 'Total'],
 };
 
 // <phone app="微博"> 里写了字段的，也按屏幕画
@@ -147,6 +147,12 @@ function money(value) {
         a = a.slice(1).trim();
     }
     return { sign, amount: a.replace(/^[¥￥]\s*/, '') };
+}
+
+/** "1,280.50" -> 1280.5；不是数字（"1.2万"、空着）返回 null。 */
+function amountOf(value) {
+    const s = String(value ?? '').replace(/[,，\s]/g, '');
+    return /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : null;
 }
 
 function yuan(value) {
@@ -321,17 +327,43 @@ const READERS = {
         return d;
     },
     alipay(fields) {
-        const d = { mode: 'single', type: '', income: false, amount: '', to: '', from: '', note: '', method: '', time: '', month: '', bills: [] };
+        const d = { mode: 'single', type: '', income: false, amount: '', to: '', from: '', note: '', method: '', time: '', month: '', bills: [], spent: '', earned: '', shop: '', items: [], count: 0, total: '' };
         for (const f of fields) {
             if (f.key === 'Bill') {
                 const [name = '', amount = '', time = ''] = splitN(f.value, 3);
                 const m = money(amount);
                 d.bills.push({ name, amount: `${m.sign}${m.amount}`, positive: m.sign === '+', time });
-            } else if (f.key === 'Amount') d.amount = money(f.value).amount;
+            } else if (f.key === 'Item') {
+                // [Item|商品|数量|单价]；只写两格的是 商品|单价
+                const parts = splitN(f.value, 3);
+                const [name = '', qty = '1', price = ''] = parts.length === 2 ? [parts[0], '1', parts[1]] : parts;
+                d.items.push({ name, qty: qty.replace(/^[x×*]\s*/i, '') || '1', price: money(price).amount });
+            } else if (f.key === 'Amount' || f.key === 'Total') d[f.key.toLowerCase()] = money(f.value).amount;
             else d[f.key.toLowerCase()] = f.value;
         }
-        if (d.bills.length) d.mode = 'bill';
-        else {
+        if (d.bills.length) {
+            d.mode = 'bill';
+            // 这几笔一共花了多少、进了多少；有一笔金额不是数字就不算
+            const sums = { spent: 0, earned: 0 };
+            const ok = d.bills.every((b) => {
+                const n = amountOf(b.amount.replace(/^[+-]/, ''));
+                if (n !== null) sums[b.positive ? 'earned' : 'spent'] += n;
+                return n !== null;
+            });
+            if (ok) {
+                d.spent = sums.spent.toFixed(2);
+                d.earned = sums.earned.toFixed(2);
+            }
+        } else if (d.items.length) {
+            // 购物清单：一共几件；没写合计就按 单价 × 数量 加出来
+            d.mode = 'list';
+            const rows = d.items.map((it) => [amountOf(it.qty), amountOf(it.price)]);
+            d.count = rows.reduce((n, [qty]) => n + (qty ?? 1), 0);
+            if (!d.total && rows.every(([qty, price]) => qty !== null && price !== null)) {
+                d.total = rows.reduce((n, [qty, price]) => n + qty * price, 0).toFixed(2);
+            }
+            d.type ||= '交易成功';
+        } else {
             d.type ||= '转账成功';
             d.income = /收款|到账|收到/.test(d.type);
         }

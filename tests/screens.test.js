@@ -110,6 +110,23 @@ test('支付宝：单笔和月账单，收款是橙色的那种', () => {
     assert.deepEqual(bill.bills, [{ name: '砂锅粥', amount: '-42.00', positive: false, time: '10-24 23:10' }, { name: '转账', amount: '+2000.00', positive: true, time: '10-20' }]);
 });
 
+test('支付宝购物清单：一行一样东西，件数和合计自己会算；月账单带支出收入合计', () => {
+    const list = parseScreen('alipay', '[Shop|云京琴行]\n[Item|小提琴松香|1|68.00]\n[Item|黑色皮筋｜x2｜¥9.90]\n[Item|纽扣电池|12]\n[Method|花呗]\n[Time|12-24 17:02]');
+    assert.deepEqual([list.mode, list.shop, list.type, list.method, list.time], ['list', '云京琴行', '交易成功', '花呗', '12-24 17:02']);
+    // 只写两格的是 商品|单价，数量按 1
+    assert.deepEqual(list.items, [{ name: '小提琴松香', qty: '1', price: '68.00' }, { name: '黑色皮筋', qty: '2', price: '9.90' }, { name: '纽扣电池', qty: '1', price: '12' }]);
+    assert.deepEqual([list.count, list.total], [4, '99.80']);
+    // 写了合计就用写的（优惠、运费算不出来）；价格不是数字就不硬算
+    assert.equal(parseScreen('alipay', '[Item|松香|1|68.00]\n[Total|¥60.00]').total, '60.00');
+    assert.deepEqual([parseScreen('alipay', '[Item|盲盒|3|看运气]').total, parseScreen('alipay', '[Item|盲盒|3|看运气]').count], ['', 3]);
+    assert.equal(parseScreen('alipay', '[Item|松香|1|68.00]\n[Type|等待收货]').type, '等待收货');
+    // 月账单和单笔转账不受影响：有 Bill 的还是账单
+    const bill = parseScreen('alipay', '[Month|12月]\n[Bill|琴行|-128.00|12-24]\n[Bill|满阳|+52.00|12-24]\n[Bill|铜锅|236|12-24]\n[Item|松香|1|68]');
+    assert.deepEqual([bill.mode, bill.spent, bill.earned], ['bill', '364.00', '52.00']);
+    assert.deepEqual([parseScreen('alipay', '[Bill|工资|+1.2万|12-10]').spent, parseScreen('alipay', '[Bill|工资|+1,200.50|12-10]').earned], ['', '1200.50']);
+    assert.equal(parseScreen('alipay', '[Type|转账成功]\n[Amount|520]').mode, 'single');
+});
+
 test('配图：生成好的地址接在 [Pic|描述] 后面，只动还没图的那一张', () => {
     const body = '[ID|阿澈]\n[Pic|同一张]\n[Pic|同一张]\n[Cmt|路人|好看]';
     assert.deepEqual(screenImages('weibo', body).map((i) => i.sender), ['阿澈', '阿澈']);
