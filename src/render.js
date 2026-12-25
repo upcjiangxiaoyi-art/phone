@@ -1927,24 +1927,31 @@ function codeLanguages(textEl) {
     return guessed;
 }
 
-/** 把猜过的语言写到新的代码块上。返回一个函数，高亮完以后调一下，把 class 名收拾成和原来一样。 */
+/**
+ * 把猜过的语言告诉高亮库：暂时写在代码块外面那层上（高亮库两层的 class 都看），代码块自己不碰。
+ * 返回一个函数，高亮完以后调一下把外面那层还原，这样代码块连属性的先后都和高亮库自己猜的时候一样。
+ */
 function hintCodeLanguages(textEl, guessed) {
-    const plain = [];
+    const hinted = [];
     if (guessed.size) {
         // 「什么都不像」不能原样写回去（会被当成不认识的语言而整块不上色），按纯文本上色，结果是一样的
         const canPlain = !!globalThis.hljs?.getLanguage?.('plaintext');
         for (const code of textEl.querySelectorAll('pre code')) {
+            const outer = code.parentElement;
             const name = guessed.get(code.textContent);
-            if (!name || LANGUAGE_CLASS.test(`${code.className} ${code.parentElement.className}`)) continue;
-            if (name !== NO_LANGUAGE) code.classList.add(name);
-            else if (canPlain) {
-                code.classList.add(PLAIN);
-                plain.push(code);
-            }
+            if (!name || LANGUAGE_CLASS.test(`${code.className} ${outer.className}`)) continue;
+            const hint = name !== NO_LANGUAGE ? name : canPlain ? PLAIN : '';
+            if (!hint) continue;
+            hinted.push([code, outer, outer.getAttribute('class'), name]);
+            outer.classList.add(hint);
         }
     }
     return () => {
-        for (const code of plain) code.classList.replace(PLAIN, NO_LANGUAGE);
+        for (const [code, outer, before, name] of hinted) {
+            if (before === null) outer.removeAttribute('class');
+            else outer.setAttribute('class', before);
+            if (name === NO_LANGUAGE) code.classList.replace(PLAIN, NO_LANGUAGE);
+        }
     };
 }
 
