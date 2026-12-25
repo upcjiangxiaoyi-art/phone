@@ -120,6 +120,28 @@ test('流式中途：半截的时间前缀不显示，半截的正文标记为�
     assert.equal(r.lines[0].open, true);
 });
 
+test('模型回复：代码围栏连同前后的空行去掉，别的一个字不动', async () => {
+    const { stripWrappers } = await import('../src/parser.js');
+    assert.equal(stripWrappers('```\n甲：好\n```'), '\n甲：好\n');
+    assert.equal(stripWrappers('甲：好\n\n \n```json  \n\n\n乙：在'), '甲：好\n\n乙：在');
+    assert.equal(stripWrappers('甲：好\n\n\n  乙：在\n'), '甲：好\n\n\n  乙：在\n', '没有围栏的空行原样留着');
+    assert.equal(stripWrappers('甲：说 ``` 就行\n```不是围栏 的一行'), '甲：说 ``` 就行\n```不是围栏 的一行');
+    const { lines } = parseReply('```\n\n甲：好\n\n```', { contact: '甲', partial: true });
+    assert.deepEqual(lines.map((l) => [l.text, l.open]), [['好', false]]);
+});
+
+test('模型回复：一直输出空行也不会越解析越慢', () => {
+    // 有的模型回完话会一直吐换行到 token 上限；流式预览每一帧都要把整段重新解析一遍
+    const opts = { contact: '甲', partial: true };
+    const blank = '\n'.repeat(60000);
+    for (const raw of [`甲：好${blank}`, `甲：好${blank}甲：在`, `\`\`\`\n甲：好${blank}`, `甲：好${'\r\n'.repeat(30000)}`]) {
+        const started = performance.now();
+        const { lines } = parseReply(raw, opts);
+        assert.equal(lines[0].text, '好');
+        assert.ok(performance.now() - started < 1000, `${raw.length} 个字符用了 ${Math.round(performance.now() - started)}ms`);
+    }
+});
+
 test('编辑后块序号变了也能找回', () => {
     const ref = { app: '微信', contact: '斯长留' };
     const edited = `<phone app="短信" contact="妈">\n妈：吃了吗\n</phone>\n${SAMPLE}`;
@@ -344,6 +366,64 @@ test('识图：按地址给我发的图片换描述，别的图不动', () => {
     assert.equal(cards.setImageDesc(text, 0, '/user/images/A/nope.jpg', 'x'), null);
     assert.equal(cards.setImageDesc(text, 2, '/user/images/A/phone_me_1.jpg', 'x'), null);
     assert.equal(cards.UNSEEN, '待识别');
+});
+
+test('方括号记号：前后的空白不算内容，里面只有空白的照旧', async () => {
+    const { findImages, parseCard, parseLine, parseSeen } = await import('../src/parser.js');
+    assert.deepEqual(parseImage('[图片： \t猫 和  狗　]'), { desc: '猫 和  狗', url: '' });
+    assert.equal(parseImage('[图片：   ]'), null);
+    assert.deepEqual(findImages('看[图片：\n 猫 \n](/user/a.png)和【表情包: 狗 】'), [
+        { start: 1, end: 24, desc: '猫', url: '/user/a.png' },
+        { start: 25, end: 34, desc: '狗', url: '', sticker: true },
+    ]);
+    assert.deepEqual(findImages('[图片： ]([图片：猫])'), [], '空描述的记号连同后面的括号一起跳过');
+    assert.deepEqual(parseCard('[转账：  520 ｜ 晚安  ]'), { kind: 'transfer', amount: '520.00', title: '', note: '晚安', state: '' });
+    assert.equal(parseCard('[转账：   ]'), null);
+    assert.equal(systemText('[系统：  对方把我拉黑了 ]'), '对方把我拉黑了');
+    assert.equal(systemText('[系统： a ] b ]'), 'a ] b');
+    assert.equal(systemText('[系统：   ]'), '');
+    assert.equal(parseSeen('[识图：  一只橘猫 ]'), '一只橘猫');
+    assert.equal(parseSeen('[识图：   ]'), '');
+    assert.deepEqual(parseRelationAct('[好友申请 ： 我是小明 ]'), { kind: 'request', note: '我是小明' });
+    assert.deepEqual(parseRelationAct('[加好友  我是小明]'), { kind: 'request', note: '我是小明' });
+    assert.deepEqual(parseRelationAct('[好友申请：：我是小明]'), { kind: 'request', note: '：我是小明' });
+    assert.deepEqual(parseRelationAct('[加好友   ]'), { kind: 'request', note: '' });
+    assert.deepEqual(parseLine('[9:05]  斯长留 ： 好 '), { type: 'msg', time: '09:05', sender: '斯长留', text: '好' });
+    assert.deepEqual(parseLine('[9:05]  ：好'), { type: 'msg', time: '09:05', sender: '', text: '好' });
+    assert.deepEqual(parseLine('[9:05]：好'), { type: 'note', text: '[9:05]：好' });
+    assert.equal(parseLine(`[9:05] ${'字'.repeat(24)}：好`).sender, '字'.repeat(24));
+    assert.equal(parseLine(`[9:05] ${'字'.repeat(25)}：好`).type, 'note');
+    const opts = { contact: '甲' };
+    assert.equal(parseReply('甲：好\n[网名：  小甲 ]', opts).nick, '小甲');
+    assert.deepEqual(parseReply('[网名：小甲]\n[网名： ]\n甲：好', opts).lines.map((l) => l.text), ['好'], '只有空白的也算改网名，不当消息');
+    assert.equal(parseReply('[网名：小甲]\n[网名： ]\n甲：好', opts).nick, '');
+    assert.deepEqual(parseReply('[网名：]\n甲：好', opts).lines.map((l) => l.text), ['[网名：]', '好']);
+});
+
+test('方括号记号：夹着一长串空白又对不上的行，也不会卡住', async () => {
+    // 模型偶尔会吐出一大串空格、全角空格再接着写。解析要是卡住，存进楼层以后每次打开聊天都会再卡一次
+    const { findImages, parseLine, parseSeen } = await import('../src/parser.js');
+    const gap = (n) => ' '.repeat(n - 200) + '　'.repeat(200);
+    const opts = { contact: '甲' };
+    const quick = (label, run) => {
+        const started = performance.now();
+        run();
+        assert.ok(performance.now() - started < 250, `${label} 用了 ${Math.round(performance.now() - started)}ms`);
+    };
+    quick('图片，没闭合', () => assert.equal(parseLine(`甲：[图片：${gap(1000)}猫`).image, undefined));
+    quick('表情包，右括号后面还有字', () => assert.equal(parseLine(`甲：[表情包：${gap(1000)}猫] 哈哈`).image, undefined));
+    quick('整段正文里找图片', () => assert.deepEqual(findImages(`甲：[图片：${gap(1300)}\n乙：好`), []));
+    quick('转账', () => assert.equal(parseLine(`甲：[转账：${gap(1300)}520`).card, undefined));
+    quick('系统提示', () => assert.equal(systemText(`[系统：${gap(1300)}对方把我拉黑了`), null));
+    quick('识图', () => assert.equal(parseSeen(`[识图：${gap(1300)}一只猫`), ''));
+    quick('网名', () => assert.equal(parseReply(`[网名：${gap(1300)}小甲\n甲：好`, opts).nick, ''));
+    quick('好友申请', () => assert.equal(parseRelationAct(`[好友申请：${gap(1300)}你好`), null));
+    quick('好友申请，没写冒号', () => assert.equal(parseRelationAct(`[加好友${gap(330)}你好`), null));
+    quick('时间后面没有发送者', () => assert.equal(parseLine(`[12:30]${gap(6000)}甲`).type, 'note'));
+    quick('时间后面的名字太长', () => assert.equal(parseLine(`[12:30]${gap(6000)}${'字'.repeat(30)}：好`).type, 'note'));
+    // 写对了的，空白再多也照常认
+    quick('闭合的图片', () => assert.equal(parseLine(`甲：[图片：${gap(6000)}猫]`).image.desc, '猫'));
+    quick('带时间的消息', () => assert.equal(parseLine(`[12:30]${gap(6000)}甲：好`).sender, '甲'));
 });
 
 test('主动发消息：拼出整块 <phone>，名字里的引号和尖括号去掉，群聊带成员名单', () => {

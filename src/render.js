@@ -1760,6 +1760,54 @@ function placePanels(textEl, panels) {
     }
 }
 
+// ---- 代码块（状态栏之类）不重复猜语言 ----
+// 酒馆画这一楼时已经给代码块上过色。没写语言的代码块，高亮库要把一百多种语言挨个试一遍，一块就是十几毫秒，
+// 比画面板本身贵得多；正文重排以后同样的内容再猜一遍，结果还是那一种。
+// 所以重排前记下每块猜出来的是什么，重排后直接写在新的代码块上，高亮库照着上色就行，画出来的东西不变。
+const LANGUAGE_CLASS = /\blang(?:uage)?-/i; // 高亮库按这个认「写明了语言」，代码块自己和外面那层的 class 都算
+const NO_LANGUAGE = 'language-undefined'; // 什么语言都不像的，高亮库留下的是这个
+const PLAIN = 'language-plaintext';
+
+/** @returns {Map<string, string>} 代码原文 → 上次猜出来的语言（class 名）。本来就写明语言的不记。 */
+function codeLanguages(textEl) {
+    const guessed = new Map();
+    for (const code of textEl.querySelectorAll('pre code')) {
+        const name = code.dataset.highlighted && [...code.classList].find(cls => cls.startsWith('language-'));
+        if (!name) continue;
+        const rest = `${[...code.classList].filter(cls => cls !== name).join(' ')} ${code.parentElement.className}`;
+        if (!LANGUAGE_CLASS.test(rest)) guessed.set(code.textContent, name);
+    }
+    return guessed;
+}
+
+/**
+ * 把猜过的语言告诉高亮库：暂时写在代码块外面那层上（高亮库两层的 class 都看），代码块自己不碰。
+ * 返回一个函数，高亮完以后调一下把外面那层还原，这样代码块连属性的先后都和高亮库自己猜的时候一样。
+ */
+function hintCodeLanguages(textEl, guessed) {
+    const hinted = [];
+    if (guessed.size) {
+        // 「什么都不像」不能原样写回去（会被当成不认识的语言而整块不上色），按纯文本上色，结果是一样的
+        const canPlain = !!globalThis.hljs?.getLanguage?.('plaintext');
+        for (const code of textEl.querySelectorAll('pre code')) {
+            const outer = code.parentElement;
+            const name = guessed.get(code.textContent);
+            if (!name || LANGUAGE_CLASS.test(`${code.className} ${outer.className}`)) continue;
+            const hint = name !== NO_LANGUAGE ? name : canPlain ? PLAIN : '';
+            if (!hint) continue;
+            hinted.push([code, outer, outer.getAttribute('class'), name]);
+            outer.classList.add(hint);
+        }
+    }
+    return () => {
+        for (const [code, outer, before, name] of hinted) {
+            if (before === null) outer.removeAttribute('class');
+            else outer.setAttribute('class', before);
+            if (name === NO_LANGUAGE) code.classList.replace(PLAIN, NO_LANGUAGE);
+        }
+    };
+}
+
 /**
  * 重画一楼。这一楼没有 <phone> 或正在被编辑时什么都不做。
  * @returns {boolean} 有没有画出面板
@@ -1782,15 +1830,18 @@ export function renderFloor(mesId, mesEl = mesElement(mesId)) {
     const display = message.extra?.display_text;
     const base = typeof display === 'string' && findPhoneBlocks(display).length === blocks.length ? display : message.mes;
     const marked = replaceBlocks(base, (b) => `\n\n${slotText(b.index)}\n\n`);
+    const guessed = codeLanguages(textEl);
     textEl.innerHTML = ctx.messageFormatting(marked, message.name, message.is_system, message.is_user, mesId, {}, false);
 
     const panels = new Map(blocks.map((b) => [b.index, buildPanel(mesId, message, b)]));
     placePanels(textEl, panels);
+    const tidyCode = hintCodeLanguages(textEl, guessed);
     try {
         highlightCode?.(mesEl);
     } catch (err) {
         console.debug('[互动手机] 代码块高亮失败', err);
     }
+    tidyCode();
     return true;
 }
 

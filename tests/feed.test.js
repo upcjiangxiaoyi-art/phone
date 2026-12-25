@@ -133,6 +133,14 @@ test('模型的回应：流式途中没写完的那一行', () => {
     assert.deepEqual(parseFeedReply('赞：斯长留\n', { partial: true }).likes, ['斯长留']);
 });
 
+test('模型的回应：一长串空行后面又接着写，也不会越解析越慢', () => {
+    const raw = `斯长留：搬哪了${'\n'.repeat(60000)}陈呈：恭`;
+    const started = performance.now();
+    const out = parseFeedReply(raw, { partial: true });
+    assert.deepEqual(out.comments.map((c) => [c.text, !!c.open]), [['搬哪了', false], ['恭', true]]);
+    assert.ok(performance.now() - started < 1000, `用了 ${Math.round(performance.now() - started)}ms`);
+});
+
 test('自己发动态：拼出整个标签', () => {
     const block = buildFeedBlock({ time: '09:00', text: '搬家了\n新家', images: [{ desc: '待识别', url: '/user/images/a/phone_me_1.jpg' }], location: '旧城｜7 号' });
     assert.equal(block, '<phone app="朋友圈" owner="user">\n[09:00] 我：搬家了 新家\n[图片：待识别](/user/images/a/phone_me_1.jpg)\n[定位：旧城 7 号]\n</phone>');
