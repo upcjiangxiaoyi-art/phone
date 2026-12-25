@@ -35,6 +35,9 @@
     text-align: left;
     text-shadow: none;
     contain: content;
+    /* 给 .stphone--far 用（离聊天区上下两屏以外的只读面板，src/render.js 的 watchFar 打的标记，只留一个同样高的空位）：
+       让浏览器一直记着面板上次画出来多高。.stphone--far 自己那条 content-visibility 规则由 render.js 挂上去，不在这个文件里。 */
+    contain-intrinsic-height: auto 30em;
 }
 
 .stphone[data-app*="微信"],
@@ -236,8 +239,10 @@
     color: var(--stphone-accent);
 }
 
+/* 出一张图要等几十秒到几分钟。平滑渐变的话这段时间屏幕每一帧都得重新合成，手机一直歇不下来；
+   分成几档亮度来变，一轮只动六七次，其余时间屏幕是静止的。三个点（.stphone-typing）等得短，仍旧平滑渐变。 */
 .stphone-photo--pending .stphone-photo-status {
-    animation: stphone-blink 1.6s infinite both;
+    animation: stphone-blink 1.6s steps(3, end) infinite both;
 }
 
 /* 表情包：小一点，不带气泡底色 */
@@ -920,6 +925,13 @@ img.stphone-zoom {
     opacity: 0.92;
 }
 
+/* 等回复的时候来了新楼，这个面板成了旧楼：三个点留在原地不再跳，等那次请求结束面板会重画。
+   不把整行藏掉：朋友圈的这一行里还有「停止」按钮。 */
+.stphone--frozen .stphone-typing i {
+    animation: none;
+    opacity: 0.6;
+}
+
 /* 朋友圈：一条条动态，头像在左，下面挂着赞和评论 */
 .stphone--feed {
     --stphone-feed-name: var(--stphone-at);
@@ -1209,6 +1221,13 @@ img.stphone-zoom {
         animation: none;
         opacity: 0.6;
     }
+}
+
+/* 酒馆自己的「Reduced Motion」开关不走上面的媒体查询，是给 body 加 .reduced-motion */
+body.reduced-motion .stphone-typing i,
+body.reduced-motion .stphone-photo--pending .stphone-photo-status {
+    animation: none;
+    opacity: 0.6;
 }
 
 /* 只处理手机设置里的长表单。保留酒馆自己的滚动容器和抽屉动画，不在滚动途中卸载表单。 */
@@ -3969,9 +3988,14 @@ img.stphone-zoom {
     border-radius: 1.1em;
 }
 
+/* 下面几条带 :has() 的规则（气泡尾巴、群聊头像），平台都包在 :is(…) 里，和 :has() 写在同一个复合选择器里、排在它前面。
+   意思和「.stphone:is(…) .stphone-row:not(:has(…))」一样，差别在 Chromium：它按书写顺序核对，行不在短信 / iMessage 面板里
+   就不会去求 :has()；照后一种写法，它先在行上求完 :has() 才往上找面板，微信、QQ 面板的行也被记成「样式跟兄弟有关」，
+   之后那个面板每增删一行（群聊里是每改一次气泡文字）所有行都要重算样式。
+   新加带 :has() 的规则照这个写法来（tests/style-has.test.js 会查）。 */
 @supports ((-webkit-mask-image: url("")) or (mask-image: url(""))) {
-    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row:not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
-    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row:not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
+    :is(.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row):not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
+    :is(.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row):not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
         content: "";
         position: absolute;
         z-index: -1;
@@ -3985,8 +4009,8 @@ img.stphone-zoom {
         transform: scaleX(-1);
     }
 
-    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me:not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
-    .stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me:not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
+    :is(.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me):not(.stphone-row--open, :has(+ .stphone-row--cont)) .stphone-msg > .stphone-bubble:not(.stphone-card, .stphone-photo):last-child::before,
+    :is(.stphone:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--me):not(:has(+ .stphone-row--cont)) .stphone-msg > .stphone-voice-wrap:last-child > .stphone-voice::before {
         right: -0.45em;
         left: auto;
         transform: none;
@@ -4001,7 +4025,7 @@ img.stphone-zoom {
     font-size: 0.85em;
 }
 
-.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them:has(+ .stphone-row--cont) > .stphone-avatar {
+:is(.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them):has(+ .stphone-row--cont) > .stphone-avatar {
     visibility: hidden;
 }
 
@@ -4010,7 +4034,7 @@ img.stphone-zoom {
 }
 
 /* 语音条下面还有一行「转文字」，头像对着语音条 */
-.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them:has(.stphone-voice-toggle) > .stphone-avatar {
+:is(.stphone--group:is([data-platform="sms"], [data-platform="imessage"]) .stphone-row--them):has(.stphone-voice-toggle) > .stphone-avatar {
     margin-bottom: 1.4em;
 }
 

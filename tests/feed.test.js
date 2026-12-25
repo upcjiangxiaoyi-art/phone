@@ -131,6 +131,18 @@ test('模型的回应：流式途中没写完的那一行', () => {
     assert.deepEqual(half.comments.map((c) => [c.text, !!c.open]), [['搬哪了', false], ['恭', true]]);
     assert.deepEqual(parseFeedReply('赞：斯长', { partial: true }).likes, [], '没写完的名单先不算');
     assert.deepEqual(parseFeedReply('赞：斯长留\n', { partial: true }).likes, ['斯长留']);
+    // 思考块还没闭合：里面像评论、像点赞的行都不算
+    const thinking = parseFeedReply('<think>\n赞：斯长留\n分析：要不要评论\n', { partial: true });
+    assert.deepEqual([thinking.likes, thinking.comments], [[], []]);
+    assert.deepEqual(parseFeedReply('<think>\n分析：要不要评论\n</think>\n斯长留：搬哪了\n', { partial: true }).comments.map((c) => c.text), ['搬哪了']);
+});
+
+test('模型的回应：一长串空行后面又接着写，也不会越解析越慢', () => {
+    const raw = `斯长留：搬哪了${'\n'.repeat(60000)}陈呈：恭`;
+    const started = performance.now();
+    const out = parseFeedReply(raw, { partial: true });
+    assert.deepEqual(out.comments.map((c) => [c.text, !!c.open]), [['搬哪了', false], ['恭', true]]);
+    assert.ok(performance.now() - started < 1000, `用了 ${Math.round(performance.now() - started)}ms`);
 });
 
 test('自己发动态：拼出整个标签', () => {

@@ -9,24 +9,28 @@ export const ME = '我';
 const BLOCK_RE = new RegExp(`<(phone|${SCREEN_TAGS.join('|')})\\b([^>]*)>([\\s\\S]*?)<\\/\\1\\s*>`, 'gi');
 const BLOCK_HINT_RE = new RegExp(`<(?:phone|${SCREEN_TAGS.join('|')})\\b`, 'i');
 const ATTR_RE = /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'>]+))/g;
-const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】]\s*([^:：]{1,24}?)\s*[:：]\s*(.*)$/;
+// 带时间的消息行和下面几条方括号记号（图片、卡片、识图、系统提示、好友申请、网名），「空白 + 内容 + 空白」的内容前面都跟着一个 (?!\s)：
+// 前面的空白必须吃满，内容不能以空白开头。不加的话，一长串空白可以在这几段之间随便分，整行对不上时每种分法都要试一遍，
+// 几百个空白就能卡住好几秒。匹配结果和不加时一样。
+// 时间后面的 (?![:：]) 配合 {0,24}：发送者的位置上只有空白时发送者是空串，时间后面直接跟冒号的不算消息。
+const TIMED_LINE_RE = /^[[【]\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*[\]】](?![:：])\s*(?!\s)([^:：]{0,24}?)\s*[:：]\s*(.*)$/;
 const PLAIN_LINE_RE = /^([^:：\s[\]【】][^:：]{0,23}?)\s*[:：]\s*(.*)$/;
 
-const IMAGE_RE = /^[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
+const IMAGE_RE = /^[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*(?!\s)([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?$/i;
 const IMAGE_URL_RE = /([[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：][^\]】\n]*[\]】])\([^()\s]*\)/gi;
 
 // 表情包也是一张图，只是记号不同：[表情包：样子]。画出来小一点，生成时用表情包的画风，同样的描述只生成一次
 const STICKER_RE = /^[[【]\s*(?:表情包|表情|sticker)\s*[:：]/i;
 
 // 正文里任意位置的图片记号（不要求独占一条消息），朋友圈的配图用
-const IMAGE_TOKEN_RE = /[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?/gi;
+const IMAGE_TOKEN_RE = /[[【]\s*(?:图片|照片|image|表情包|表情|sticker)\s*[:：]\s*(?!\s)([^\]】\n]*?)\s*[\]】](?:\(\s*([^()\s]*)\s*\))?/gi;
 
 // 朋友圈这类"动态流"的 app：一条条动态，下面挂着赞和评论，不是一问一答的聊天
 const FEED_STRICT_RE = /朋友圈|moments|qq\s*空间|qzone/i;
 const FEED_LOOSE_RE = /^(?:空间|动态|说说|微博|weibo|小红书|ins|instagram|推特|twitter)$/i;
 
 // 卡片消息：转账 / 红包 / 音乐 / 链接 / 定位 / 语音。整条消息只写一个方括号，字段用 ｜ 隔开，处理结果接在最后一个字段。
-const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享|定位|位置|语音|语音消息)\s*[:：]\s*([^\]】]*?)\s*[\]】]$/;
+const CARD_RE = /^[[【]\s*(转账|红包|音乐|歌曲|链接|分享|定位|位置|语音|语音消息)\s*[:：]\s*(?!\s)([^\]】]*?)\s*[\]】]$/;
 const CARD_KINDS = { 转账: 'transfer', 红包: 'redpacket', 音乐: 'music', 歌曲: 'music', 链接: 'link', 分享: 'link', 定位: 'location', 位置: 'location', 语音: 'voice', 语音消息: 'voice' };
 const CARD_LABELS = { transfer: '转账', redpacket: '红包', music: '音乐', link: '链接', location: '定位', voice: '语音' };
 // 语音前面可以带时长：12″、12"、12秒、12s
@@ -42,7 +46,7 @@ const ACTION_RE = /^[[【]\s*(已?收款|收下转账|已?退还|已?退回|已?
 // user 发的图片在模型看过之前，描述先写这个；看过之后换成模型写的一句话
 export const UNSEEN = '待识别';
 // 模型看了 user 发的图之后单独写一行 [识图：图里有什么]
-const SEEN_RE = /^[[【]\s*(?:识图|看图|图片描述)\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
+const SEEN_RE = /^[[【]\s*(?:识图|看图|图片描述)\s*[:：]\s*(?!\s)([^\]】]+?)\s*[\]】]$/;
 
 function pad2(n) {
     return String(n).padStart(2, '0');
@@ -296,7 +300,7 @@ export const RELATION_MARKS = Object.freeze({
     theirAccept: '[系统：对方通过了我的好友申请]',
 });
 
-const SYSTEM_RE = /^[[【]\s*系统\s*[:：]\s*([\s\S]*?)\s*[\]】]$/;
+const SYSTEM_RE = /^[[【]\s*系统\s*[:：]\s*(?!\s)([\s\S]*?)\s*[\]】]$/;
 
 /** 好友申请那一行。验证消息里放不得方括号和换行。 */
 export function requestMark(by, note = '') {
@@ -484,7 +488,8 @@ const RELATION_ACTS = [
     [/^[[【]\s*(?:不通过|不同意|拒绝|沉默|无|不回)\s*[\]】]$/, 'silent'],
     [/^[[【]\s*(?:通过好友申请|通过申请|通过验证|通过|同意)\s*[\]】]$/, 'accept'],
 ];
-const REQUEST_ACT_RE = /^[[【]\s*(?:好友申请|朋友验证|加好友)\s*[:：]?\s*([^\]】]*?)\s*[\]】]$/;
+// 冒号可有可无，但写了就必须算作冒号，不能留给后面的验证消息
+const REQUEST_ACT_RE = /^[[【]\s*(?:好友申请|朋友验证|加好友)\s*(?:[:：]\s*|(?![:：]))(?!\s)([^\]】]*?)\s*[\]】]$/;
 
 /**
  * 回复里对方自己做的事：[拉黑] [解除拉黑] [删除好友] [通过好友申请] [好友申请：验证消息] [沉默]。
@@ -790,19 +795,23 @@ export function buildMyLines(input, threadLines) {
         .map((text) => ({ type: 'msg', time, sender: ME, text }));
 }
 
-export function stripWrappers(raw) {
+export function stripWrappers(raw, partial = false) {
     let s = String(raw ?? '');
     s = s.replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     s = s.replace(/^[\s\S]*<\/(think|thinking|reasoning)\s*>/i, '');
+    // partial：流式途中的半截输出。开头的思考块还没写到闭合标签，到这里为止全是思考，当作还没有正文，
+    // 免得把思考一行行当成对方的消息显示。写完以后的整理不走这一步：模型到最后也没写闭合标签的话，照旧按正文处理。
+    if (partial) s = s.replace(/^\s*<(?:think|thinking|reasoning)\b[\s\S]*/i, '');
     const inner = findPhoneBlocks(s).filter((b) => !b.screen);
     if (inner.length) s = inner.map((b) => b.body).join('\n');
     s = s.replace(/<\/?phone\b[^>]*>?/gi, '');
-    s = s.replace(/^\s*```[\w-]*\s*$/gm, '');
+    // 围栏那一行连同它前后的空行一起去掉。第二支把「后面没有围栏」的一串空行整段原样放回，免得从每个空行开头都把这一串重新扫一遍
+    s = s.replace(/^\s*```[\w-]*\s*$|^(\s+)/gm, '$1');
     return s;
 }
 
-/** 回复里对方给自己起 / 改网名：[网名：xxx]、[改网名：xxx] */
-const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
+/** 回复里对方给自己起 / 改网名：[网名：xxx]、[改网名：xxx]。冒号后面得有东西：只有空白也算（网名是空串），紧跟右括号的不算 */
+const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：](?![\]】])\s*(?!\s)([^\]】]*?)\s*[\]】]$/;
 
 /**
  * 把独立 API 的输出整理成对方的消息行。
@@ -814,9 +823,9 @@ const NICK_ACT_RE = /^[[【]\s*改?网名\s*[:：]\s*([^\]】]+?)\s*[\]】]$/;
  */
 export function parseReply(raw, { app = '', contact, meNames = [ME], threadLines = [], maxLines = 8, partial = false, allowedSenders = null, aliases = null, allowRename = false } = {}) {
     const me = new Set(meNames.filter(Boolean));
-    const rows = stripWrappers(raw).split(/\r?\n/);
+    const rows = stripWrappers(raw, partial).split(/\r?\n/);
     // 流式时最后一行可能还没写完，单独标出来给界面用
-    const tailOpen = partial && rows.length > 0 && !/\n\s*$/.test(String(raw ?? ''));
+    const tailOpen = partial && rows.length > 0 && !/\n[^\S\n]*$/.test(String(raw ?? ''));
     const base = lastTime(threadLines);
     const out = [];
     const actions = [];

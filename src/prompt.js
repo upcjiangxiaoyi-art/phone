@@ -70,6 +70,10 @@ function scanText(message, target, userName, scope) {
     return value;
 }
 
+// 酒馆的世界书扫描最多只读最近 1000 条（world-info.js 的 MAX_SCAN_DEPTH），更早的楼不用整理，也不占缓存。
+// 但条数还被酒馆拿去算「延迟到第几楼才触发」和「最少触发条数」能回看多深，所以位置要留着，只把内容换成空串。
+const SCAN_LIMIT = 1000;
+
 async function collectWorldInfo(ctx, upto, fields, target) {
     if (typeof ctx.getWorldInfoPrompt !== 'function') return '';
     try {
@@ -77,7 +81,7 @@ async function collectWorldInfo(ctx, upto, fields, target) {
         const scan = [];
         for (let i = Math.min(upto, ctx.chat.length - 1); i >= 0; i--) {
             const message = ctx.chat[i];
-            if (message && !message.is_system) scan.push(scanText(message, target, ctx.name1, scope));
+            if (message && !message.is_system) scan.push(scan.length < SCAN_LIMIT ? scanText(message, target, ctx.name1, scope) : '');
         }
         const result = await ctx.getWorldInfoPrompt(scan, ctx.maxContext, true, {
             personaDescription: fields.persona ?? '',

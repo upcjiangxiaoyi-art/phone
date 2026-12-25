@@ -206,8 +206,8 @@ export function locatePost(body, postIndex, ref) {
  */
 export function parseFeedReply(raw, { meNames = [ME], partial = false, maxComments = 6, excluded = new Set() } = {}) {
     const me = new Set(meNames.filter(Boolean));
-    const rows = stripWrappers(raw).split(/\r?\n/);
-    const tailOpen = partial && rows.length > 0 && !/\n\s*$/.test(String(raw ?? ''));
+    const rows = stripWrappers(raw, partial).split(/\r?\n/);
+    const tailOpen = partial && rows.length > 0 && !/\n[^\S\n]*$/.test(String(raw ?? ''));
     const likes = [];
     const comments = [];
     const seen = [];

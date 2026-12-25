@@ -158,7 +158,9 @@ const VIEWS = {
                 const count = h('span', 'sx-count', `1/${d.pics.length}`);
                 strip.addEventListener('scroll', () => {
                     const at = Math.round(strip.scrollLeft / Math.max(1, strip.clientWidth)) + 1;
-                    count.textContent = `${Math.min(d.pics.length, Math.max(1, at))}/${d.pics.length}`;
+                    const text = `${Math.min(d.pics.length, Math.max(1, at))}/${d.pics.length}`;
+                    // 滑的时候每一帧都会进来；页码没变就不写，写一次浏览器就要重新排一次版
+                    if (count.textContent !== text) count.textContent = text;
                 }, { passive: true });
                 cover.append(count);
             }

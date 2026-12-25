@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { appName, menuItems } from '../src/platforms.js';
 import { buildPhoneBlock, findPhoneBlocks, parseReply, relationAt, RELATION_MARKS, supportsText } from '../src/parser.js';
 import { threadKey } from '../src/threads.js';
-import { SEND_KINDS } from '../src/outbox.js';
+import { SEND_KINDS, rememberChoices } from '../src/outbox.js';
 import { buildMessages } from '../src/prompt.js';
 
 const contact = '严晋';
@@ -56,4 +56,25 @@ test('短信回复不带生图规则，支付宝保留转账而不提示音乐',
     const wallet = await prompt(1);
     assert.match(wallet,/转账：金额/);
     assert.doesNotMatch(wallet,/音乐：歌名/);
+});
+
+test('弹窗里的选择：变了才存，没变不存', t => {
+    let saves = 0;
+    const stored = { composeReply: 'story', composeApp: 'QQ' };
+    const ctx = { extensionSettings: { interactive_phone: stored }, saveSettingsDebounced: () => { saves++; } };
+    globalThis.SillyTavern = { getContext: () => ctx };
+    t.after(() => { delete globalThis.SillyTavern; });
+    rememberChoices({ composeReply: 'story', composeApp: 'QQ' });
+    rememberChoices({ composeReply: 'story' });
+    assert.equal(saves, 0);
+    rememberChoices({ composeReply: 'story', composeApp: '微信' });
+    assert.deepEqual([saves, stored.composeReply, stored.composeApp], [1, 'story', '微信']);
+    rememberChoices({ composeReply: 'none', composeApp: '短信' });
+    assert.deepEqual([saves, stored.composeReply, stored.composeApp], [2, 'none', '短信']);
+    // 从没存过的项：默认值是 phone，选了别的要存，选回默认值也要存
+    rememberChoices({ momentReply: 'phone' });
+    assert.equal(saves, 2);
+    rememberChoices({ momentReply: 'none' });
+    rememberChoices({ momentReply: 'phone' });
+    assert.deepEqual([saves, stored.momentReply], [4, 'phone']);
 });

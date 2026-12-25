@@ -80,6 +80,7 @@ export const defaults = Object.freeze({
     composeApp: '微信', // 主动发消息时默认用的 app（记住上次用的）
     momentReply: 'phone', // 发朋友圈以后：phone 好友们直接来点赞评论 / story 交给主 AI 接着写 / none 放进输入框（记住上次选的）
     panelHeight: 'standard', // 面板里消息区最高多高：compact 矮 / standard 标准 / tall 高 / full 全部展开不滚动
+    lazyPanels: true, // 离屏幕远的旧面板只留空位、滚近了再画，省电不卡
     speakForMe: false, // 抢话模式：主 AI 可以偶尔替 user 在手机里发消息（切的是世界书里的两条规则）
     visionEnabled: true, // user 发的图片交给回短信的模型看（要多模态模型）；关掉就靠 user 自己写的说明
 });
@@ -370,6 +371,7 @@ const HTML = `
         </select>
       </label>
       <small>消息多了面板里会滚动，这里选最高能到多高（不会超过屏幕）。旧楼和只读的面板会比这个矮一点。</small>
+      <label class="checkbox_label"><input type="checkbox" data-k="lazyPanels"><span>离屏幕远的旧面板先不画，滚近了再画（省电、不卡；要是看到旧面板空白、往上翻时页面乱跳，或者截长图时旧面板截不对，就关掉它）</span></label>
       <small>想自己调色，在酒馆「自定义 CSS」里覆盖 .stphone 上的 --stphone-* 变量即可。</small>
       </section>
     </div>

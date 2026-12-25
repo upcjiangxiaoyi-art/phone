@@ -18,14 +18,14 @@ import { buildFeedMessages, buildLookMessages, buildMessages, buildNickMessages 
 import { aliasUndo } from './src/undo.js';
 import { groupAt, groupDirectory, threadKey, threadRefs } from './src/threads.js';
 import { panelKey, saveQueue } from './src/runtime.js';
-import { reconcileFloor, blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncLiveFloor } from './src/render.js';
+import { reconcileFloor, blockState, refreshPanel, refreshPreview, renderAll, renderFloor, repaintContacts, repaintPanels, resetFloorState, restoreAll, setCodeHighlighter, setHandlers, syncFar, syncLiveFloor } from './src/render.js';
 import { blockImages, finishPhotos, imageTarget, locateImage, writeImage } from './src/image-slots.js';
 import { autoImageJobs, findSticker, findStickerInChat, forgetSticker, rememberSticker, stickerKey } from './src/stickers.js';
 import { applySkin, getContext, getSettings, mountSettings, refreshContactsList } from './src/settings.js';
 
 const LOG = '[互动手机]';
 // 跟随实际加载的入口脚本，避免更新后旧页面读到新清单的版本号。
-const VERSION = '0.29.0';
+const VERSION = '0.29.1';
 const controllers = new Set();
 /** 发出去了、还在等 user 说完再让对方回的那些面板状态 */
 const waiters = new Set();
@@ -1892,6 +1892,8 @@ async function init() {
         onAvatar,
         onChange: (key) => {
             if (key === 'skin' || key === 'panelHeight') applySkin();
+            // 面板高度整体变了，或者开关了「远处的面板先不画」：空位的高度要重新量
+            if (key === 'panelHeight' || key === 'lazyPanels') syncFar();
             // 开关生图后，描述卡片上"点这里生成"的提示要跟着变
             if ((key === 'imageEnabled' || key === 'voiceShowText') && getSettings().enabled) repaintPanels();
             if (key === 'enabled' || key === 'contactsInject' || key === 'nickAuto') syncBookPrompt();

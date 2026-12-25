@@ -58,6 +58,22 @@ export function replyMode(value) {
     return REPLY_MODES.some(([key]) => key === v) ? v : '';
 }
 
+/**
+ * 记住弹窗里这次选的，下次不用再选。
+ * 和上次一样就不存：存一次是把酒馆的整份设置发给服务器，而多数时候选的都和上次一样。
+ * @param {Record<string, string>} choices 设置项 -> 这次选的值
+ */
+export function rememberChoices(choices) {
+    const settings = getSettings();
+    let changed = false;
+    for (const [key, value] of Object.entries(choices)) {
+        if (settings[key] === value) continue;
+        settings[key] = value;
+        changed = true;
+    }
+    if (changed) saveSettings();
+}
+
 /** 能主动发的东西。文字和语音写在一个大框里，其余的填两个格子。 */
 export const SEND_KINDS = [
     { kind: 'text', label: '文字', icon: '💬', hint: '想说的话。一行一条消息' },
@@ -335,9 +351,10 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
         node.dataset.sticker = item.desc;
         node.title = item.desc;
         const img = el('img');
+        // 先说懒加载再给地址：Safari 一拿到地址就去取图，后说的不算
+        img.loading = 'lazy';
         img.src = item.url;
         img.alt = item.desc;
-        img.loading = 'lazy';
         img.onerror = () => node.remove();
         node.append(img);
         node.addEventListener('click', () => {
@@ -718,11 +735,7 @@ export async function askCompose({ contacts = [], to = '', app = '', members = [
     }
     if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
     const { problem: _ok, ...result } = read();
-    // 记住这次的选择，下次不用再选
-    const settings = getSettings();
-    settings.composeReply = result.reply;
-    if (result.app) settings.composeApp = result.app;
-    saveSettings();
+    rememberChoices({ composeReply: result.reply, ...(result.app ? { composeApp: result.app } : {}) });
     const shown = document.querySelector('.stphone-settings [data-k="composeReply"]');
     if (shown instanceof HTMLSelectElement) shown.value = result.reply;
     return result;
@@ -860,8 +873,7 @@ export async function askMoment({ text = '', location = '', reply = 'phone', vis
     if (preview) URL.revokeObjectURL(preview);
     if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return null;
     const result = read();
-    getSettings().momentReply = result.reply;
-    saveSettings();
+    rememberChoices({ momentReply: result.reply });
     return result;
 }
 

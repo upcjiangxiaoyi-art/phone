@@ -197,12 +197,6 @@ export function atelierPresets() {
     }
 }
 
-function bytesToBase64(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(binary);
-}
-
 async function viaAtelier(settings, prompt, references, signal) {
     const atelier = getAtelier();
     if (!atelier) throw new Error('没找到画笺：没装、没启用，或者版本太旧（要 2.18.0 以上）');
@@ -225,7 +219,11 @@ async function viaAtelier(settings, prompt, references, signal) {
     signal?.throwIfAborted?.();
     const image = result?.images?.[0];
     if (!(image?.bytes instanceof Uint8Array) || !image.bytes.length) throw new Error('画笺没有返回图片');
-    const url = await saveToTavern(bytesToBase64(image.bytes));
+    // 一张图有一两兆：转 base64 交给浏览器去做，不在脚本里一段段拼，免得页面卡住一下。
+    // 转的这一小会儿里也可能被取消，所以存之前再看一眼
+    const base64 = await blobToBase64(new Blob([image.bytes]));
+    signal?.throwIfAborted?.();
+    const url = await saveToTavern(base64);
     return { url, via: [result.presetName, result.model, result.size].filter(Boolean).join(' · ') };
 }
 

@@ -367,6 +367,9 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, faceF
     // 同一个人接连发的几条，后面的带 stphone-row--cont：皮肤靠它收紧间距、只在最后一条画尾巴（iMessage 那样）。
     // 中间隔了时间或系统提示就算重新开始。
     let run = before?.type === 'msg' && !isAsideLine(before, block, showNames) ? before : null;
+    // 这个标记只有短信 / iMessage 的皮肤用，别的平台不打。Safari 18.2 到 26（看的 WebKit 源码）里，页面上每插入、摘掉一个带它的行，
+    // 样式表里的 :not(:has(+ .stphone-row--cont)) 就让整个页面的样式重算一遍，微信、QQ 的面板不该跟着付这个代价。
+    const joins = ['sms', 'imessage'].includes(platform(block.app).id);
     const relations = lines.map((line) => (line.type === 'note' ? parseRelation(line.text) : null));
     // 「发送朋友验证」「通过」只挂在最后一条对应的提示上
     const lastNotFriend = relations.findLastIndex((r) => r?.kind === 'notFriend');
@@ -416,7 +419,7 @@ function buildRows(lines, block, userName, { showNames, lastShown, images, faceF
         const row = el('div', `stphone-row ${mine ? 'stphone-row--me' : 'stphone-row--them'}`);
         const aside = isAsideLine(line, block, showNames);
         const poke = aside && !line.recalled;
-        if (run && !aside && (run.sender === line.sender || (mine && isMine(run, block, userName)))) row.classList.add('stphone-row--cont');
+        if (joins && run && !aside && (run.sender === line.sender || (mine && isMine(run, block, userName)))) row.classList.add('stphone-row--cont');
         run = aside ? null : line;
         if (actionable) row.dataset.line = String(offset + index);
         if (line.open) row.classList.add('stphone-row--open');
@@ -800,9 +803,36 @@ function keepInputVisible(input) {
     input.addEventListener('blur', clear);
 }
 
-function autosize(input) {
-    input.style.height = 'auto';
-    input.style.height = `${Math.min(input.scrollHeight, 96)}px`;
+// 输入框跟着内容长高，最高 96px。
+// 把高度放开再量，每敲一个字都要多排两遍版，楼层多的时候卡。
+// 在末尾接着打字（含输入法组字、回车换行）只会让内容变多，这时不动高度，只看内容有没有顶出框，就只剩按键本来要排的那一遍；
+// 别的改法（删字、粘贴、撤销、选中一段换掉、往中间插字、代码改的）都可能变矮，照旧放开重量。
+// 往中间插字也算：折了行的长单词中间插一个空格，行数反而会少。
+const TYPING = new Set(['insertText', 'insertCompositionText', 'insertFromComposition', 'insertLineBreak', 'insertParagraph']);
+const sized = new WeakMap(); // 输入框 → { length: 上次量的时候有多少字, swap: 下一次输入会换掉一段选中的字 }
+export function autosize(input, inputType = '') {
+    const last = sized.get(input);
+    const length = input.value.length;
+    sized.set(input, { length, swap: false });
+    const fit = () => `${Math.min(input.scrollHeight, 96)}px`;
+    const grew = last && !last.swap && length >= last.length && TYPING.has(inputType) && input.selectionStart === length;
+    // 可能变矮，但已经只有一行高的时候没有可缩的；量不出一行多高就照旧放开重量
+    if (!last || (!grew && input.offsetHeight > (parseFloat(getComputedStyle(input).minHeight) || 0) + 1)) {
+        input.style.height = 'auto';
+        input.style.height = fit();
+        return;
+    }
+    if (input.scrollHeight <= input.clientHeight) return;
+    const next = fit();
+    if (input.style.height !== next) input.style.height = next;
+}
+
+/** 选中一段再打字：字数不一定变少，行数却可能少了，下一次量高度时要按“可能变矮”来。 */
+function watchSwaps(input) {
+    input.addEventListener('beforeinput', () => {
+        const last = sized.get(input);
+        if (last && input.selectionStart !== input.selectionEnd) last.swap = true;
+    });
 }
 
 function sendOnEnter() {
@@ -961,9 +991,10 @@ function buildTray(send, members, mention, sendPhoto, relation = null, app = '')
             pick.title = item.desc;
             pick.dataset.sticker = item.desc;
             const img = el('img');
+            // 先说懒加载再给地址：Safari 一拿到地址就去取图，后说的不算
+            img.loading = 'lazy';
             img.src = item.url;
             img.alt = item.desc;
-            img.loading = 'lazy';
             // 图片文件没了的不摆出来
             img.onerror = () => pick.remove();
             pick.append(img);
@@ -1383,6 +1414,7 @@ function buildFeedPanel(mesId, message, block) {
         input.setAttribute('part', 'input');
         input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
         keepInputVisible(input);
+        watchSwaps(input);
         input.rows = 1;
         input.value = st.draft;
         shadow.append(Object.assign(document.createElement('style'), { textContent: INPUT_CSS }), input);
@@ -1425,9 +1457,9 @@ function buildFeedPanel(mesId, message, block) {
             autosize(input);
             foot.hidden = true;
         };
-        input.addEventListener('input', () => {
+        input.addEventListener('input', (e) => {
             st.draft = input.value;
-            autosize(input);
+            autosize(input, e.inputType);
         });
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && sendOnEnter()) {
@@ -1614,6 +1646,7 @@ function buildPanel(mesId, message, block) {
         input.setAttribute('part', 'input');
         input.setAttribute('aria-label', isFeedBlock(block) ? '写评论' : '发消息给' + block.contact);
         keepInputVisible(input);
+        watchSwaps(input);
         input.rows = 1;
         input.placeholder = PLACEHOLDERS[root.dataset.platform] ?? '发消息…';
         input.value = st.draft;
@@ -1671,9 +1704,9 @@ function buildPanel(mesId, message, block) {
             st.draft = '';
             autosize(input);
         };
-        input.addEventListener('input', () => {
+        input.addEventListener('input', (e) => {
             st.draft = input.value;
-            autosize(input);
+            autosize(input, e.inputType);
             handlers.onTyping(message, block.index);
         });
         input.addEventListener('keydown', (e) => {
@@ -1730,6 +1763,120 @@ function buildPanel(mesId, message, block) {
     return root;
 }
 
+// ---- 离得远的只读面板只占位，不画 ----
+// 每个面板的消息区都是一块单独的滚动区域，浏览器要给它单开合成层。加载的楼层一多就是两三百层，
+// 之后页面上不管哪里出一帧（在酒馆输入框里打字、主 AI 流式出字），都得把这些层过一遍。
+// 所以离聊天区上下各两屏以外的只读面板交给 content-visibility 跳过，原地留一个同样高的空位，滚近了再照常画。
+// 正在聊的那个面板不参与。
+const FAR = 'stphone--far';
+const FAR_SETTLE = 400; // 翻动停下这么久（毫秒），才把翻过去的面板收起来
+let farWatch; // undefined：还没试过；null：这个浏览器用不了
+const farFresh = new WeakSet(); // 刚交给观察器、还没听到第一次回报的面板
+const farLeaving = new Set(); // 已经离远了、等翻动停下再收起来的面板
+let farTimer = 0;
+
+function farObserver() {
+    if (farWatch !== undefined) return farWatch;
+    const chat = document.getElementById('chat');
+    // 认 content-visibility 却不认 contain-intrinsic-height 的旧内核留不住空位的高度，整套不用
+    const able = chat && typeof IntersectionObserver === 'function' && typeof globalThis.CSSStyleSheet?.prototype.replaceSync === 'function'
+        && globalThis.CSS?.supports?.('content-visibility', 'auto') && CSS.supports('contain-intrinsic-height', 'auto 1px');
+    farWatch = able ? new IntersectionObserver(markFar, { root: chat, rootMargin: '200% 0px' }) : null;
+    if (able) {
+        // 这条规则不写进 style.css：html2canvas 这类截图工具会把页面连同样式表复制到一个屏幕外的 iframe 里再画，
+        // 规则跟过去的话，带着标记的面板在那边照样被跳过，而且高度是错的（html2canvas 1.4.1 会截出一大截空白）。
+        // 挂在 adoptedStyleSheets 上的样式表不在 DOM 里，复制不走，副本里的面板就照常画。
+        // 用 auto 不用 hidden：万一标记没来得及摘，浏览器自己也会在滚到跟前时画出来。
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(`.${FAR} { content-visibility: auto; }`);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }
+    if (able && typeof ResizeObserver === 'function') {
+        // 聊天区变宽变窄（转屏、拖了聊天宽度）以后每个面板的高度都变了，记下的空位高度作废，全部重新量
+        let width = -1;
+        let timer = 0;
+        new ResizeObserver(([entry]) => {
+            const now = Math.round(entry.contentRect.width);
+            if (width >= 0 && now !== width) {
+                clearTimeout(timer);
+                timer = setTimeout(syncFar, 200);
+            }
+            width = now;
+        }).observe(chat);
+    }
+    return farWatch;
+}
+
+function markFar(entries) {
+    // 一批里同一个面板可能有好几条，只认最后一条
+    const settled = [];
+    for (const { target, isIntersecting } of new Map(entries.map(entry => [entry.target, entry])).values()) {
+        const first = farFresh.delete(target);
+        if (!target.isConnected) {
+            farWatch.unobserve(target);
+            farLeaving.delete(target);
+        } else if (isIntersecting) {
+            farLeaving.delete(target);
+            target.classList.remove(FAR);
+        } else if (first) settled.push(target);
+        else farLeaving.add(target);
+    }
+    // 刚画出来的（打开聊天、加载更多）离得远就马上收；
+    // 翻动中翻过去的先记着，等停下来再一起收：正在翻的时候只干「把翻近的画出来」这一件事
+    skipFar(settled);
+    clearTimeout(farTimer);
+    if (farLeaving.size) farTimer = setTimeout(() => {
+        const panels = [...farLeaving];
+        farLeaving.clear();
+        skipFar(panels);
+    }, FAR_SETTLE);
+}
+
+/** 把这些面板换成同样高的空位。先量完再统一改，免得量一个排一次版。 */
+function skipFar(panels) {
+    const sized = panels.filter(panel => panel.isConnected && !panel.classList.contains(FAR)).map(panel => [panel, panel.clientHeight]);
+    for (const [panel, height] of sized) {
+        if (!height) continue;
+        // 浏览器记得上次画出来多高就用它记的，记不住才用这个数
+        panel.style.containIntrinsicHeight = `auto ${height}px`;
+        panel.classList.add(FAR);
+    }
+}
+
+/** 面板放到页面上以后交给它盯着。能打字的那个不管：它就在眼前，输入栏还要跟着键盘动。 */
+function watchFar(panel) {
+    if (!getSettings().lazyPanels) return;
+    if (panel.dataset.canReply && !panel.classList.contains('stphone--frozen')) return;
+    const watch = farObserver();
+    if (!watch) return;
+    farFresh.add(panel);
+    watch.observe(panel);
+}
+
+/** 要重画一个被跳过的面板：先让它照常画出来，下一帧再重新判断远近、重新记高度。 */
+function wakeFar(panel) {
+    if (!panel.classList.contains(FAR)) return;
+    panel.classList.remove(FAR);
+    farWatch?.unobserve(panel);
+    watchFar(panel);
+}
+
+/** 不再盯任何面板（标记留给调用的地方自己收拾）。 */
+function forgetFar() {
+    farWatch?.disconnect();
+    clearTimeout(farTimer);
+    farLeaving.clear();
+}
+
+/** 设置里开关这一项，或者所有面板的高度一起变了（换了面板高度、聊天区变宽）以后，全部重新来一遍。 */
+export function syncFar() {
+    forgetFar();
+    for (const panel of document.querySelectorAll('#chat .stphone')) {
+        panel.classList.remove(FAR);
+        watchFar(panel);
+    }
+}
+
 function placePanels(textEl, panels) {
     const walker = document.createTreeWalker(textEl, NodeFilter.SHOW_TEXT);
     const hits = [];
@@ -1760,6 +1907,47 @@ function placePanels(textEl, panels) {
     }
 }
 
+// ---- 代码块（状态栏之类）不重复猜语言 ----
+// 酒馆画这一楼时已经给代码块上过色。没写语言的代码块，高亮库要把一百多种语言挨个试一遍，一块就是十几毫秒，
+// 比画面板本身贵得多；正文重排以后同样的内容再猜一遍，结果还是那一种。
+// 所以重排前记下每块猜出来的是什么，重排后直接写在新的代码块上，高亮库照着上色就行，画出来的东西不变。
+const LANGUAGE_CLASS = /\blang(?:uage)?-/i; // 高亮库按这个认「写明了语言」，代码块自己和外面那层的 class 都算
+const NO_LANGUAGE = 'language-undefined'; // 什么语言都不像的，高亮库留下的是这个
+const PLAIN = 'language-plaintext';
+
+/** @returns {Map<string, string>} 代码原文 → 上次猜出来的语言（class 名）。本来就写明语言的不记。 */
+function codeLanguages(textEl) {
+    const guessed = new Map();
+    for (const code of textEl.querySelectorAll('pre code')) {
+        const name = code.dataset.highlighted && [...code.classList].find(cls => cls.startsWith('language-'));
+        if (!name) continue;
+        const rest = `${[...code.classList].filter(cls => cls !== name).join(' ')} ${code.parentElement.className}`;
+        if (!LANGUAGE_CLASS.test(rest)) guessed.set(code.textContent, name);
+    }
+    return guessed;
+}
+
+/** 把猜过的语言写到新的代码块上。返回一个函数，高亮完以后调一下，把 class 名收拾成和原来一样。 */
+function hintCodeLanguages(textEl, guessed) {
+    const plain = [];
+    if (guessed.size) {
+        // 「什么都不像」不能原样写回去（会被当成不认识的语言而整块不上色），按纯文本上色，结果是一样的
+        const canPlain = !!globalThis.hljs?.getLanguage?.('plaintext');
+        for (const code of textEl.querySelectorAll('pre code')) {
+            const name = guessed.get(code.textContent);
+            if (!name || LANGUAGE_CLASS.test(`${code.className} ${code.parentElement.className}`)) continue;
+            if (name !== NO_LANGUAGE) code.classList.add(name);
+            else if (canPlain) {
+                code.classList.add(PLAIN);
+                plain.push(code);
+            }
+        }
+    }
+    return () => {
+        for (const code of plain) code.classList.replace(PLAIN, NO_LANGUAGE);
+    };
+}
+
 /**
  * 重画一楼。这一楼没有 <phone> 或正在被编辑时什么都不做。
  * @returns {boolean} 有没有画出面板
@@ -1782,15 +1970,19 @@ export function renderFloor(mesId, mesEl = mesElement(mesId)) {
     const display = message.extra?.display_text;
     const base = typeof display === 'string' && findPhoneBlocks(display).length === blocks.length ? display : message.mes;
     const marked = replaceBlocks(base, (b) => `\n\n${slotText(b.index)}\n\n`);
+    const guessed = codeLanguages(textEl);
     textEl.innerHTML = ctx.messageFormatting(marked, message.name, message.is_system, message.is_user, mesId, {}, false);
 
     const panels = new Map(blocks.map((b) => [b.index, buildPanel(mesId, message, b)]));
     placePanels(textEl, panels);
+    for (const panel of panels.values()) watchFar(panel);
+    const tidyCode = hintCodeLanguages(textEl, guessed);
     try {
         highlightCode?.(mesEl);
     } catch (err) {
         console.debug('[互动手机] 代码块高亮失败', err);
     }
+    tidyCode();
     return true;
 }
 
@@ -1805,6 +1997,7 @@ export function refreshPanel(message, blockIndex) {
         renderFloor(mesId);
         return;
     }
+    wakeFar(root);
     paintPanel(root, mesId, message, block);
 }
 
@@ -1835,6 +2028,7 @@ export function repaintPanels() {
 /** 关掉插件时把画过的楼层还原成酒馆自己的渲染。 */
 export function restoreAll() {
     const ctx = getContext();
+    forgetFar();
     for (const mesEl of document.querySelectorAll('#chat .mes[mesid]')) {
         if (!mesEl.querySelector('.stphone')) continue;
         const mesId = Number(mesEl.getAttribute('mesid'));
@@ -1886,7 +2080,10 @@ export function syncLiveFloor() {
     for (const root of document.querySelectorAll('#chat .mes[mesid] .stphone[data-can-reply]')) {
         const mesId = Number(root.closest('.mes').getAttribute('mesid'));
         const frozen = root.classList.contains('stphone--frozen');
-        if (mesId !== latest && !frozen) freezePanel(root);
+        if (mesId !== latest && !frozen) {
+            freezePanel(root);
+            watchFar(root);
+        }
         else if (mesId === latest && frozen) {
             // 只换这一个面板，不重排整楼（楼里别的扩展画的东西留着）
             const message = getContext().chat[mesId];
